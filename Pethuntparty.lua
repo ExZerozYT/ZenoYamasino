@@ -39,21 +39,48 @@ local config = {
     DungeonEndless = true,
     -- Boss
     SelectedBoss = "Birdbath Owl",
+    SelectedBosses = { "Birdbath Owl" },
     -- UI
     ActiveTab = "Farm",
     GuiPos = nil,
+    GuiSize = nil,
     GuiCollapsed = false,
 }
 
+local function normalizeSelectedBosses(loadedData)
+    local list = {}
+    local seen = {}
+
+    if type(config.SelectedBosses) == "table" then
+        for _, name in ipairs(config.SelectedBosses) do
+            if type(name) == "string" and name ~= "" and not seen[name] then
+                seen[name] = true
+                table.insert(list, name)
+            end
+        end
+    end
+
+    if loadedData and loadedData.SelectedBosses == nil and type(config.SelectedBoss) == "string" and config.SelectedBoss ~= "" then
+        if not seen[config.SelectedBoss] then
+            table.insert(list, config.SelectedBoss)
+        end
+    end
+
+    config.SelectedBosses = list
+    config.SelectedBoss = list[1] or config.SelectedBoss or "Birdbath Owl"
+end
+
 local function loadSettings()
+    local loadedData = nil
     pcall(function()
         if isfile and isfile(SETTINGS_FILE) then
             local raw = readfile(SETTINGS_FILE)
             if raw and #raw > 0 then
                 local data = HttpService:JSONDecode(raw)
                 if type(data) == "table" then
+                    loadedData = data
                     for k, v in pairs(data) do
-                        if config[k] ~= nil or k == "GuiPos" then
+                        if config[k] ~= nil or k == "GuiPos" or k == "GuiSize" or k == "SelectedBosses" then
                             config[k] = v
                         end
                     end
@@ -61,6 +88,7 @@ local function loadSettings()
             end
         end
     end)
+    normalizeSelectedBosses(loadedData)
 end
 
 local function saveSettings()
@@ -883,12 +911,44 @@ for _, oldName in ipairs({
     end
 end
 
-local EXPANDED_SIZE = UDim2.new(0, 310, 0, 406)
-local COLLAPSED_SIZE = UDim2.new(0, 310, 0, 44)
+local DEFAULT_GUI_W, DEFAULT_GUI_H = 310, 406
+local MIN_GUI_W, MIN_GUI_H = 280, 360
+local MAX_GUI_W, MAX_GUI_H = 560, 720
+local COLLAPSED_H = 44
+
+local function getViewportBounds()
+    local cam = workspace.CurrentCamera
+    if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
+        return cam.ViewportSize.X, cam.ViewportSize.Y
+    end
+    return 1920, 1080
+end
+
+local function clampGuiSize(w, h)
+    local vpW, vpH = getViewportBounds()
+    local maxW = math.max(MIN_GUI_W, math.min(MAX_GUI_W, math.floor(vpW - 32)))
+    local maxH = math.max(MIN_GUI_H, math.min(MAX_GUI_H, math.floor(vpH - 48)))
+    local cw = math.clamp(math.floor((tonumber(w) or DEFAULT_GUI_W) + 0.5), MIN_GUI_W, maxW)
+    local ch = math.clamp(math.floor((tonumber(h) or DEFAULT_GUI_H) + 0.5), MIN_GUI_H, maxH)
+    return cw, ch
+end
+
+local currentGuiW, currentGuiH = DEFAULT_GUI_W, DEFAULT_GUI_H
+if type(config.GuiSize) == "table" then
+    currentGuiW, currentGuiH = clampGuiSize(config.GuiSize.W, config.GuiSize.H)
+end
+
+local function getExpandedSize()
+    return UDim2.new(0, currentGuiW, 0, currentGuiH)
+end
+
+local function getCollapsedSize()
+    return UDim2.new(0, currentGuiW, 0, COLLAPSED_H)
+end
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = config.GuiCollapsed and COLLAPSED_SIZE or EXPANDED_SIZE
+mainFrame.Size = config.GuiCollapsed and getCollapsedSize() or getExpandedSize()
 mainFrame.BackgroundColor3 = THEME.Bg
 mainFrame.BorderSizePixel = 0
 mainFrame.ClipsDescendants = false
@@ -1080,7 +1140,7 @@ pagesHolder.Position = UDim2.new(0, 12, 0, 54)
 pagesHolder.BackgroundTransparency = 1
 pagesHolder.Parent = bodyContainer
 
-local function createTab(id, labelText, order)
+local function createTab(id, labelText, order, isScrollable)
     local btn = Instance.new("TextButton")
     btn.Name = "Tab_" .. id
     btn.Size = UDim2.new(1/3, -3, 0, 26)
@@ -1095,7 +1155,23 @@ local function createTab(id, labelText, order)
     btn.Parent = tabBar
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
 
-    local page = Instance.new("Frame")
+    local page
+    if isScrollable then
+        page = Instance.new("ScrollingFrame")
+        page.BorderSizePixel = 0
+        page.ScrollBarThickness = 4
+        page.ScrollBarImageColor3 = THEME.BorderHi
+        page.ScrollingDirection = Enum.ScrollingDirection.Y
+        page.CanvasSize = UDim2.new(0, 0, 0, 0)
+        page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        local pad = Instance.new("UIPadding", page)
+        pad.PaddingTop = UDim.new(0, 1)
+        pad.PaddingBottom = UDim.new(0, 4)
+        pad.PaddingLeft = UDim.new(0, 1)
+        pad.PaddingRight = UDim.new(0, 6)
+    else
+        page = Instance.new("Frame")
+    end
     page.Name = "Page_" .. id
     page.Size = UDim2.new(1, 0, 1, 0)
     page.BackgroundTransparency = 1
@@ -1107,9 +1183,9 @@ local function createTab(id, labelText, order)
     return page
 end
 
-local farmPage = createTab("Farm", "Farm", 1)
-local dungeonPage = createTab("Dungeon", "Dungeon", 2)
-local bossPage = createTab("Boss", "Boss", 3)
+local farmPage = createTab("Farm", "Farm", 1, true)
+local dungeonPage = createTab("Dungeon", "Dungeon", 2, true)
+local bossPage = createTab("Boss", "Boss", 3, false)
 
 local function setActiveTab(tabId, save)
     if not tabPages[tabId] then tabId = "Farm" end
@@ -1136,15 +1212,35 @@ end
 
 -- Footer hint
 local footerHint = Instance.new("TextLabel")
-footerHint.Size = UDim2.new(1, -24, 0, 14)
-footerHint.Position = UDim2.new(0, 12, 1, -16)
+footerHint.Size = UDim2.new(1, -56, 0, 14)
+footerHint.Position = UDim2.new(0, 28, 1, -16)
 footerHint.BackgroundTransparency = 1
 footerHint.Text = "RightCtrl: ซ่อน/แสดงหน้าต่าง  •  x2shifthub"
 footerHint.Font = Enum.Font.Gotham
 footerHint.TextSize = 10
 footerHint.TextColor3 = THEME.TextMuted
 footerHint.TextXAlignment = Enum.TextXAlignment.Center
+footerHint.TextTruncate = Enum.TextTruncate.AtEnd
 footerHint.Parent = bodyContainer
+
+-- Live Resize Dimension Pill
+local dragSizePill = Instance.new("TextLabel")
+dragSizePill.Name = "DragSizePill"
+dragSizePill.Size = UDim2.new(0, 86, 0, 20)
+dragSizePill.Position = UDim2.new(0.5, -43, 1, -40)
+dragSizePill.BackgroundColor3 = THEME.AccentDim
+dragSizePill.BorderSizePixel = 0
+dragSizePill.Text = string.format("%d × %d", currentGuiW, currentGuiH)
+dragSizePill.Font = Enum.Font.GothamBold
+dragSizePill.TextSize = 10
+dragSizePill.TextColor3 = THEME.Accent
+dragSizePill.Visible = false
+dragSizePill.ZIndex = 35
+dragSizePill.Parent = mainFrame
+Instance.new("UICorner", dragSizePill).CornerRadius = UDim.new(1, 0)
+local pillStroke = Instance.new("UIStroke", dragSizePill)
+pillStroke.Color = THEME.Accent
+pillStroke.Thickness = 1
 
 -- ========================================================
 -- Active Badge Updater
@@ -1532,12 +1628,52 @@ end
 updateDiffVisual()
 
 -- ========================================================
--- TAB 3: BOSS PAGE + ALL TIMERS SIDE PANEL
+-- TAB 3: BOSS PAGE (MULTI-BOSS WATCHLIST) + ALL TIMERS SIDE PANEL
 -- ========================================================
--- Boss Dropdown Button
+local function isBossSelected(bossName)
+    for _, name in ipairs(config.SelectedBosses) do
+        if name == bossName then
+            return true
+        end
+    end
+    return false
+end
+
+local function syncPrimaryBossField()
+    config.SelectedBoss = config.SelectedBosses[1] or "Birdbath Owl"
+end
+
+local function toggleBossSelection(bossName)
+    for idx, name in ipairs(config.SelectedBosses) do
+        if name == bossName then
+            table.remove(config.SelectedBosses, idx)
+            syncPrimaryBossField()
+            saveSettings()
+            return false
+        end
+    end
+    table.insert(config.SelectedBosses, bossName)
+    syncPrimaryBossField()
+    saveSettings()
+    return true
+end
+
+local function removeBossSelection(bossName)
+    for idx, name in ipairs(config.SelectedBosses) do
+        if name == bossName then
+            table.remove(config.SelectedBosses, idx)
+            syncPrimaryBossField()
+            saveSettings()
+            return true
+        end
+    end
+    return false
+end
+
+-- Boss Dropdown Button (Multi-select)
 local dropdownBtn = Instance.new("TextButton")
 dropdownBtn.Name = "DropdownButton"
-dropdownBtn.Size = UDim2.new(1, 0, 0, 36)
+dropdownBtn.Size = UDim2.new(1, 0, 0, 34)
 dropdownBtn.Position = UDim2.new(0, 0, 0, 0)
 dropdownBtn.BackgroundColor3 = THEME.Surface
 dropdownBtn.BorderSizePixel = 0
@@ -1554,9 +1690,9 @@ local selectedLabel = Instance.new("TextLabel", dropdownBtn)
 selectedLabel.Size = UDim2.new(1, -38, 1, 0)
 selectedLabel.Position = UDim2.new(0, 12, 0, 0)
 selectedLabel.BackgroundTransparency = 1
-selectedLabel.Text = getBossDisplayName(config.SelectedBoss)
+selectedLabel.Text = "เลือกบอสติดตาม..."
 selectedLabel.Font = Enum.Font.GothamBold
-selectedLabel.TextSize = 12
+selectedLabel.TextSize = 11
 selectedLabel.TextColor3 = THEME.TextPrimary
 selectedLabel.TextXAlignment = Enum.TextXAlignment.Left
 selectedLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -1572,11 +1708,11 @@ arrowIcon.TextSize = 10
 arrowIcon.TextColor3 = THEME.Accent
 arrowIcon.ZIndex = 6
 
--- Boss Status Card
+-- Multi-Boss Watchlist Container (Scrollable, Stretches with Window Height)
 local statusCard = Instance.new("Frame", bossPage)
-statusCard.Name = "StatusCard"
-statusCard.Size = UDim2.new(1, 0, 0, 60)
-statusCard.Position = UDim2.new(0, 0, 0, 44)
+statusCard.Name = "StatusListContainer"
+statusCard.Size = UDim2.new(1, 0, 1, -126)
+statusCard.Position = UDim2.new(0, 0, 0, 40)
 statusCard.BackgroundColor3 = THEME.Surface
 statusCard.BorderSizePixel = 0
 Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 10)
@@ -1584,38 +1720,84 @@ local scStroke = Instance.new("UIStroke", statusCard)
 scStroke.Color = THEME.Border
 scStroke.Thickness = 1
 
-local statusIndicator = Instance.new("Frame", statusCard)
-statusIndicator.Size = UDim2.new(0, 9, 0, 9)
-statusIndicator.Position = UDim2.new(0, 12, 0, 14)
-statusIndicator.BackgroundColor3 = THEME.Red
-statusIndicator.BorderSizePixel = 0
-Instance.new("UICorner", statusIndicator).CornerRadius = UDim.new(1, 0)
+local watchHeader = Instance.new("Frame", statusCard)
+watchHeader.Name = "WatchHeader"
+watchHeader.Size = UDim2.new(1, 0, 0, 25)
+watchHeader.BackgroundTransparency = 1
 
-local statusText = Instance.new("TextLabel", statusCard)
-statusText.Size = UDim2.new(1, -34, 0, 18)
-statusText.Position = UDim2.new(0, 28, 0, 10)
-statusText.BackgroundTransparency = 1
-statusText.Text = "สถานะ: กำลังตรวจสอบ..."
-statusText.Font = Enum.Font.GothamBold
-statusText.TextSize = 12
-statusText.TextColor3 = THEME.TextPrimary
-statusText.TextXAlignment = Enum.TextXAlignment.Left
-statusText.TextTruncate = Enum.TextTruncate.AtEnd
+local watchCountLabel = Instance.new("TextLabel", watchHeader)
+watchCountLabel.Size = UDim2.new(1, -104, 1, 0)
+watchCountLabel.Position = UDim2.new(0, 10, 0, 0)
+watchCountLabel.BackgroundTransparency = 1
+watchCountLabel.Text = "กำลังติดตาม: 0 ตัว"
+watchCountLabel.Font = Enum.Font.GothamBold
+watchCountLabel.TextSize = 10
+watchCountLabel.TextColor3 = THEME.TextMuted
+watchCountLabel.TextXAlignment = Enum.TextXAlignment.Left
 
-local fieldText = Instance.new("TextLabel", statusCard)
-fieldText.Size = UDim2.new(1, -24, 0, 16)
-fieldText.Position = UDim2.new(0, 12, 0, 34)
-fieldText.BackgroundTransparency = 1
-fieldText.Text = "สถานที่: -"
-fieldText.Font = Enum.Font.Gotham
-fieldText.TextSize = 11
-fieldText.TextColor3 = THEME.TextMuted
-fieldText.TextXAlignment = Enum.TextXAlignment.Left
+local selectAllBossBtn = Instance.new("TextButton", watchHeader)
+selectAllBossBtn.Name = "SelectAllBossBtn"
+selectAllBossBtn.Size = UDim2.new(0, 48, 0, 18)
+selectAllBossBtn.Position = UDim2.new(1, -94, 0.5, -9)
+selectAllBossBtn.BackgroundColor3 = THEME.AccentDim
+selectAllBossBtn.BorderSizePixel = 0
+selectAllBossBtn.Text = "ทั้งหมด"
+selectAllBossBtn.Font = Enum.Font.GothamBold
+selectAllBossBtn.TextSize = 10
+selectAllBossBtn.TextColor3 = THEME.Accent
+Instance.new("UICorner", selectAllBossBtn).CornerRadius = UDim.new(0, 5)
 
--- Action Button Row 1: All Boss Timers
+local clearBossBtn = Instance.new("TextButton", watchHeader)
+clearBossBtn.Name = "ClearBossBtn"
+clearBossBtn.Size = UDim2.new(0, 36, 0, 18)
+clearBossBtn.Position = UDim2.new(1, -42, 0.5, -9)
+clearBossBtn.BackgroundColor3 = THEME.SurfaceHi
+clearBossBtn.BorderSizePixel = 0
+clearBossBtn.Text = "ล้าง"
+clearBossBtn.Font = Enum.Font.GothamBold
+clearBossBtn.TextSize = 10
+clearBossBtn.TextColor3 = THEME.Red
+Instance.new("UICorner", clearBossBtn).CornerRadius = UDim.new(0, 5)
+
+local watchDivider = Instance.new("Frame", statusCard)
+watchDivider.Size = UDim2.new(1, -12, 0, 1)
+watchDivider.Position = UDim2.new(0, 6, 0, 25)
+watchDivider.BackgroundColor3 = THEME.Border
+watchDivider.BorderSizePixel = 0
+
+local watchedScroll = Instance.new("ScrollingFrame", statusCard)
+watchedScroll.Name = "WatchedBossScroll"
+watchedScroll.Size = UDim2.new(1, -8, 1, -30)
+watchedScroll.Position = UDim2.new(0, 4, 0, 28)
+watchedScroll.BackgroundTransparency = 1
+watchedScroll.BorderSizePixel = 0
+watchedScroll.ScrollBarThickness = 4
+watchedScroll.ScrollBarImageColor3 = THEME.BorderHi
+watchedScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+
+local watchedLayout = Instance.new("UIListLayout", watchedScroll)
+watchedLayout.Padding = UDim.new(0, 5)
+watchedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+watchedLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    watchedScroll.CanvasSize = UDim2.new(0, 0, 0, watchedLayout.AbsoluteContentSize.Y + 4)
+end)
+
+local emptyWatchLabel = Instance.new("TextLabel", statusCard)
+emptyWatchLabel.Name = "EmptyWatchLabel"
+emptyWatchLabel.Size = UDim2.new(1, -20, 1, -30)
+emptyWatchLabel.Position = UDim2.new(0, 10, 0, 28)
+emptyWatchLabel.BackgroundTransparency = 1
+emptyWatchLabel.Text = "ยังไม่ได้เลือกบอส\nกดเลือกจากด้านบนหรือแผงซ้ายได้หลายตัว"
+emptyWatchLabel.Font = Enum.Font.Gotham
+emptyWatchLabel.TextSize = 11
+emptyWatchLabel.TextColor3 = THEME.TextMuted
+emptyWatchLabel.TextWrapped = true
+emptyWatchLabel.Visible = false
+
+-- Action Button Row 1: All Boss Timers (Anchored to Bottom)
 local timerToggleBtn = Instance.new("TextButton", bossPage)
-timerToggleBtn.Size = UDim2.new(1, 0, 0, 38)
-timerToggleBtn.Position = UDim2.new(0, 0, 0, 114)
+timerToggleBtn.Size = UDim2.new(1, 0, 0, 34)
+timerToggleBtn.Position = UDim2.new(0, 0, 1, -80)
 timerToggleBtn.BackgroundColor3 = THEME.SurfaceHi
 timerToggleBtn.BorderSizePixel = 0
 timerToggleBtn.Text = "ดูเวลาเกิดบอสทุกตัว"
@@ -1627,11 +1809,11 @@ local ttStroke = Instance.new("UIStroke", timerToggleBtn)
 ttStroke.Color = THEME.BorderHi
 ttStroke.Thickness = 1
 
--- Action Row 2: Server Hop Button
+-- Action Row 2: Server Hop Button (Anchored to Bottom)
 local hopBtn = Instance.new("TextButton", bossPage)
 hopBtn.Name = "ServerHopButton"
-hopBtn.Size = UDim2.new(1, 0, 0, 38)
-hopBtn.Position = UDim2.new(0, 0, 0, 160)
+hopBtn.Size = UDim2.new(1, 0, 0, 34)
+hopBtn.Position = UDim2.new(0, 0, 1, -40)
 hopBtn.BackgroundColor3 = Color3.fromRGB(36, 54, 96)
 hopBtn.BorderSizePixel = 0
 hopBtn.Text = "Server Hop (ย้ายเซิร์ฟเวอร์)"
@@ -1707,13 +1889,15 @@ hopBtn.MouseButton1Click:Connect(serverHop)
 -- Dropdown List Overlay
 local dropdownListFrame = Instance.new("Frame", bossPage)
 dropdownListFrame.Name = "DropdownList"
-dropdownListFrame.Size = UDim2.new(1, 0, 0, 195)
-dropdownListFrame.Position = UDim2.new(0, 0, 0, 40)
+dropdownListFrame.Size = UDim2.new(1, 0, 1, -44)
+dropdownListFrame.Position = UDim2.new(0, 0, 0, 38)
 dropdownListFrame.BackgroundColor3 = THEME.Bg
 dropdownListFrame.BorderSizePixel = 0
 dropdownListFrame.Visible = false
 dropdownListFrame.ZIndex = 20
 Instance.new("UICorner", dropdownListFrame).CornerRadius = UDim.new(0, 10)
+local ddlSizeLimit = Instance.new("UISizeConstraint", dropdownListFrame)
+ddlSizeLimit.MaxSize = Vector2.new(9999, 280)
 local ddlStroke = Instance.new("UIStroke", dropdownListFrame)
 ddlStroke.Color = THEME.BorderHi
 ddlStroke.Thickness = 1.5
@@ -1739,7 +1923,7 @@ end)
 -- ========================================================
 local timerPanel = Instance.new("Frame", mainFrame)
 timerPanel.Name = "AllBossTimerPanel"
-timerPanel.Size = UDim2.new(0, 276, 0, 406)
+timerPanel.Size = UDim2.new(0, 276, 1, 0)
 timerPanel.Position = UDim2.new(0, -284, 0, 0)
 timerPanel.BackgroundColor3 = THEME.Bg
 timerPanel.BorderSizePixel = 0
@@ -1768,7 +1952,7 @@ local tpTitle = Instance.new("TextLabel", tpHeader)
 tpTitle.Size = UDim2.new(1, -24, 1, 0)
 tpTitle.Position = UDim2.new(0, 14, 0, 0)
 tpTitle.BackgroundTransparency = 1
-tpTitle.Text = "BOSS TIMERS (คลิกเพื่อเลือก)"
+tpTitle.Text = "BOSS TIMERS (คลิกเพิ่ม/ลบ)"
 tpTitle.Font = Enum.Font.GothamBlack
 tpTitle.TextSize = 12
 tpTitle.TextColor3 = THEME.TextPrimary
@@ -1792,28 +1976,57 @@ tpLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 end)
 
 local timerRowRefs = {}
+local dropdownItemRefs = {}
+local watchedCardRefs = {}
+
+local function updateDropdownHeaderText()
+    local count = #config.SelectedBosses
+    watchCountLabel.Text = string.format("กำลังติดตาม: %d ตัว", count)
+    if count == 0 then
+        selectedLabel.Text = "คลิกเพื่อเลือกบอสติดตาม (0 ตัว)"
+    elseif count == 1 then
+        selectedLabel.Text = getBossDisplayName(config.SelectedBosses[1])
+    else
+        selectedLabel.Text = string.format("ติดตามบอสอยู่ %d ตัว (คลิกเพิ่ม/ลบ)", count)
+    end
+end
+
+local function updateDropdownItemsVisual()
+    for bossName, refs in pairs(dropdownItemRefs) do
+        local selected = isBossSelected(bossName)
+        refs.btn.BackgroundColor3 = selected and THEME.AccentDim or THEME.Surface
+        refs.checkBox.BackgroundColor3 = selected and THEME.Green or THEME.TrackOff
+        refs.checkMark.Text = selected and "✓" or ""
+        refs.nameLabel.TextColor3 = selected and THEME.Accent or THEME.TextPrimary
+        if dropdownListFrame.Visible then
+            local _, statusShort, statusCol = getBossStatusInfo(bossName)
+            refs.timeBadge.Text = statusShort
+            refs.timeBadge.TextColor3 = statusCol
+        end
+    end
+end
 
 local function updateTimerPanelUI()
     if not timerPanel.Visible then return end
     for bossName, refs in pairs(timerRowRefs) do
         local _, label, color = getBossStatusInfo(bossName)
+        local selected = isBossSelected(bossName)
         refs.dot.BackgroundColor3 = color
         refs.timeLabel.Text = label
         refs.timeLabel.TextColor3 = color
-        refs.row.BackgroundColor3 = (config.SelectedBoss == bossName)
-            and THEME.SurfaceHi
-            or THEME.Surface
+        refs.row.BackgroundColor3 = selected and THEME.AccentDim or THEME.Surface
+        refs.nameLabel.TextColor3 = selected and THEME.Accent or THEME.TextPrimary
+        refs.rowStroke.Transparency = selected and 0 or 1
     end
 end
 
-local function updateBossStatusUI()
-    local selected = config.SelectedBoss
-    selectedLabel.Text = getBossDisplayName(selected)
+local rebuildWatchedBossCards
 
-    local bossModel = getBossModel(selected)
-    local info = knownBossMap[selected]
+local function updateSingleWatchedCard(bossName, refs)
+    local bossModel = getBossModel(bossName)
+    local info = knownBossMap[bossName]
     local field = (info and info.field) or "ไม่ระบุ"
-    local rem = getBossRespawnRemaining(selected)
+    local rem = getBossRespawnRemaining(bossName)
 
     if bossModel then
         local hum = bossModel:FindFirstChildOfClass("Humanoid")
@@ -1832,27 +2045,148 @@ local function updateBossStatusUI()
         end
 
         if alive then
-            statusIndicator.BackgroundColor3 = THEME.Green
-            statusText.Text = "บอสเกิดแล้ว! (ALIVE)" .. distText
+            refs.dot.BackgroundColor3 = THEME.Green
+            refs.statusLbl.Text = "เกิดแล้ว!" .. distText
+            refs.statusLbl.TextColor3 = THEME.Green
+            refs.cardStroke.Color = Color3.fromRGB(36, 98, 76)
         elseif rem then
-            statusIndicator.BackgroundColor3 = THEME.Amber
-            statusText.Text = string.format("รอเกิด (%s)", formatCountdown(rem))
+            refs.dot.BackgroundColor3 = THEME.Amber
+            refs.statusLbl.Text = string.format("รอเกิด (%s)", formatCountdown(rem))
+            refs.statusLbl.TextColor3 = THEME.Amber
+            refs.cardStroke.Color = THEME.Border
         else
-            statusIndicator.BackgroundColor3 = THEME.Amber
-            statusText.Text = "บอสตายแล้ว (DEAD)" .. distText
+            refs.dot.BackgroundColor3 = THEME.Amber
+            refs.statusLbl.Text = "ตายแล้ว" .. distText
+            refs.statusLbl.TextColor3 = THEME.Amber
+            refs.cardStroke.Color = THEME.Border
         end
     else
         if rem then
-            statusIndicator.BackgroundColor3 = THEME.Amber
-            statusText.Text = string.format("รอเกิด (%s)", formatCountdown(rem))
+            refs.dot.BackgroundColor3 = THEME.Amber
+            refs.statusLbl.Text = string.format("รอเกิด (%s)", formatCountdown(rem))
+            refs.statusLbl.TextColor3 = THEME.Amber
+            refs.cardStroke.Color = THEME.Border
         else
-            statusIndicator.BackgroundColor3 = THEME.Red
-            statusText.Text = "ยังไม่เกิด (WAITING)"
+            refs.dot.BackgroundColor3 = THEME.Red
+            refs.statusLbl.Text = "ยังไม่เกิด"
+            refs.statusLbl.TextColor3 = THEME.Red
+            refs.cardStroke.Color = THEME.Border
         end
     end
-    fieldText.Text = "สถานที่: " .. field
+
+    refs.fieldLbl.Text = field
+end
+
+local function updateBossStatusUI()
+    updateDropdownHeaderText()
+
+    for _, bossName in ipairs(config.SelectedBosses) do
+        local refs = watchedCardRefs[bossName]
+        if refs then
+            updateSingleWatchedCard(bossName, refs)
+        end
+    end
+
+    if dropdownListFrame.Visible then
+        updateDropdownItemsVisual()
+    end
 
     updateTimerPanelUI()
+end
+
+rebuildWatchedBossCards = function()
+    for _, ch in ipairs(watchedScroll:GetChildren()) do
+        if ch:IsA("Frame") then
+            ch:Destroy()
+        end
+    end
+    watchedCardRefs = {}
+
+    local count = #config.SelectedBosses
+    emptyWatchLabel.Visible = (count == 0)
+
+    for order, bossName in ipairs(config.SelectedBosses) do
+        local card = Instance.new("Frame")
+        card.Name = "WatchCard_" .. bossName
+        card.Size = UDim2.new(1, -6, 0, 44)
+        card.BackgroundColor3 = THEME.Bg
+        card.BorderSizePixel = 0
+        card.LayoutOrder = order
+        card.Parent = watchedScroll
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+        local cardStroke = Instance.new("UIStroke", card)
+        cardStroke.Color = THEME.Border
+        cardStroke.Thickness = 1
+
+        local dot = Instance.new("Frame", card)
+        dot.Size = UDim2.new(0, 7, 0, 7)
+        dot.Position = UDim2.new(0, 9, 0, 10)
+        dot.BackgroundColor3 = THEME.Red
+        dot.BorderSizePixel = 0
+        Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+        local nameLbl = Instance.new("TextLabel", card)
+        nameLbl.Size = UDim2.new(1, -48, 0, 16)
+        nameLbl.Position = UDim2.new(0, 22, 0, 5)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Text = getBossDisplayName(bossName)
+        nameLbl.Font = Enum.Font.GothamBold
+        nameLbl.TextSize = 11
+        nameLbl.TextColor3 = THEME.TextPrimary
+        nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local removeBtn = Instance.new("TextButton", card)
+        removeBtn.Name = "RemoveBtn"
+        removeBtn.Size = UDim2.new(0, 20, 0, 18)
+        removeBtn.Position = UDim2.new(1, -24, 0, 4)
+        removeBtn.BackgroundColor3 = THEME.SurfaceHi
+        removeBtn.BorderSizePixel = 0
+        removeBtn.Text = "×"
+        removeBtn.Font = Enum.Font.GothamBold
+        removeBtn.TextSize = 13
+        removeBtn.TextColor3 = THEME.Red
+        Instance.new("UICorner", removeBtn).CornerRadius = UDim.new(0, 5)
+
+        local statusLbl = Instance.new("TextLabel", card)
+        statusLbl.Size = UDim2.new(0.56, -12, 0, 15)
+        statusLbl.Position = UDim2.new(0, 10, 0, 24)
+        statusLbl.BackgroundTransparency = 1
+        statusLbl.Text = "กำลังตรวจ..."
+        statusLbl.Font = Enum.Font.GothamBold
+        statusLbl.TextSize = 10
+        statusLbl.TextColor3 = THEME.TextMuted
+        statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+        statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local fieldLbl = Instance.new("TextLabel", card)
+        fieldLbl.Size = UDim2.new(0.44, -10, 0, 15)
+        fieldLbl.Position = UDim2.new(0.56, 2, 0, 24)
+        fieldLbl.BackgroundTransparency = 1
+        fieldLbl.Text = "-"
+        fieldLbl.Font = Enum.Font.Gotham
+        fieldLbl.TextSize = 10
+        fieldLbl.TextColor3 = THEME.TextMuted
+        fieldLbl.TextXAlignment = Enum.TextXAlignment.Right
+        fieldLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+        watchedCardRefs[bossName] = {
+            card = card,
+            cardStroke = cardStroke,
+            dot = dot,
+            statusLbl = statusLbl,
+            fieldLbl = fieldLbl,
+        }
+
+        removeBtn.MouseButton1Click:Connect(function()
+            removeBossSelection(bossName)
+            rebuildWatchedBossCards()
+            updateDropdownItemsVisual()
+            updateBossStatusUI()
+        end)
+    end
+
+    updateBossStatusUI()
 end
 
 local function getSortedBossList()
@@ -1870,6 +2204,29 @@ local function getSortedBossList()
     return list
 end
 
+selectAllBossBtn.MouseButton1Click:Connect(function()
+    scanDynamicBosses()
+    local newList = {}
+    for _, item in ipairs(getSortedBossList()) do
+        table.insert(newList, item.name)
+    end
+    config.SelectedBosses = newList
+    syncPrimaryBossField()
+    saveSettings()
+    rebuildWatchedBossCards()
+    updateDropdownItemsVisual()
+    updateBossStatusUI()
+end)
+
+clearBossBtn.MouseButton1Click:Connect(function()
+    config.SelectedBosses = {}
+    syncPrimaryBossField()
+    saveSettings()
+    rebuildWatchedBossCards()
+    updateDropdownItemsVisual()
+    updateBossStatusUI()
+end)
+
 local populateDropdownItems
 populateDropdownItems = function()
     for _, ch in ipairs(scrollList:GetChildren()) do
@@ -1877,11 +2234,12 @@ populateDropdownItems = function()
             ch:Destroy()
         end
     end
+    dropdownItemRefs = {}
 
     for order, item in ipairs(getSortedBossList()) do
         local name = item.name
         local lvl = item.level
-        local isSelected = (config.SelectedBoss == name)
+        local isSelected = isBossSelected(name)
 
         local itemBtn = Instance.new("TextButton")
         itemBtn.Name = "Item_" .. name
@@ -1889,15 +2247,32 @@ populateDropdownItems = function()
         itemBtn.BackgroundColor3 = isSelected and THEME.AccentDim or THEME.Surface
         itemBtn.BorderSizePixel = 0
         itemBtn.Text = ""
-        itemBtn.AutoButtonColor = true
+        itemBtn.AutoButtonColor = false
         itemBtn.LayoutOrder = order
         itemBtn.ZIndex = 22
         itemBtn.Parent = scrollList
         Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 7)
 
+        local checkBox = Instance.new("Frame", itemBtn)
+        checkBox.Size = UDim2.new(0, 14, 0, 14)
+        checkBox.Position = UDim2.new(0, 7, 0.5, -7)
+        checkBox.BackgroundColor3 = isSelected and THEME.Green or THEME.TrackOff
+        checkBox.BorderSizePixel = 0
+        checkBox.ZIndex = 23
+        Instance.new("UICorner", checkBox).CornerRadius = UDim.new(0, 4)
+
+        local checkMark = Instance.new("TextLabel", checkBox)
+        checkMark.Size = UDim2.new(1, 0, 1, 0)
+        checkMark.BackgroundTransparency = 1
+        checkMark.Text = isSelected and "✓" or ""
+        checkMark.Font = Enum.Font.GothamBlack
+        checkMark.TextSize = 10
+        checkMark.TextColor3 = Color3.fromRGB(15, 17, 23)
+        checkMark.ZIndex = 24
+
         local nameLabel = Instance.new("TextLabel", itemBtn)
-        nameLabel.Size = UDim2.new(1, -108, 1, 0)
-        nameLabel.Position = UDim2.new(0, 8, 0, 0)
+        nameLabel.Size = UDim2.new(1, -124, 1, 0)
+        nameLabel.Position = UDim2.new(0, 26, 0, 0)
         nameLabel.BackgroundTransparency = 1
         nameLabel.Font = Enum.Font.GothamMedium
         nameLabel.TextSize = 11
@@ -1909,8 +2284,8 @@ populateDropdownItems = function()
 
         local _, statusShort, statusCol = getBossStatusInfo(name)
         local timeBadge = Instance.new("TextLabel", itemBtn)
-        timeBadge.Size = UDim2.new(0, 52, 1, 0)
-        timeBadge.Position = UDim2.new(1, -98, 0, 0)
+        timeBadge.Size = UDim2.new(0, 50, 1, 0)
+        timeBadge.Position = UDim2.new(1, -94, 0, 0)
         timeBadge.BackgroundTransparency = 1
         timeBadge.Font = Enum.Font.GothamBold
         timeBadge.TextSize = 10
@@ -1920,8 +2295,8 @@ populateDropdownItems = function()
         timeBadge.ZIndex = 23
 
         local levelBadge = Instance.new("TextLabel", itemBtn)
-        levelBadge.Size = UDim2.new(0, 42, 1, 0)
-        levelBadge.Position = UDim2.new(1, -46, 0, 0)
+        levelBadge.Size = UDim2.new(0, 40, 1, 0)
+        levelBadge.Position = UDim2.new(1, -44, 0, 0)
         levelBadge.BackgroundTransparency = 1
         levelBadge.Font = Enum.Font.GothamBold
         levelBadge.TextSize = 10
@@ -1930,13 +2305,19 @@ populateDropdownItems = function()
         levelBadge.Text = string.format("Lv.%d", lvl)
         levelBadge.ZIndex = 23
 
+        dropdownItemRefs[name] = {
+            btn = itemBtn,
+            checkBox = checkBox,
+            checkMark = checkMark,
+            nameLabel = nameLabel,
+            timeBadge = timeBadge,
+        }
+
         itemBtn.MouseButton1Click:Connect(function()
-            config.SelectedBoss = name
-            saveSettings()
-            dropdownListFrame.Visible = false
-            arrowIcon.Text = "▼"
+            toggleBossSelection(name)
+            rebuildWatchedBossCards()
+            updateDropdownItemsVisual()
             updateBossStatusUI()
-            populateDropdownItems()
         end)
     end
 end
@@ -1952,11 +2333,12 @@ local function populateTimerPanel()
     for order, item in ipairs(getSortedBossList()) do
         local name = item.name
         local lvl = item.level
+        local isSelected = isBossSelected(name)
 
         local row = Instance.new("TextButton")
         row.Name = "TimerRow_" .. name
         row.Size = UDim2.new(1, -6, 0, 28)
-        row.BackgroundColor3 = (config.SelectedBoss == name) and THEME.SurfaceHi or THEME.Surface
+        row.BackgroundColor3 = isSelected and THEME.AccentDim or THEME.Surface
         row.BorderSizePixel = 0
         row.Text = ""
         row.AutoButtonColor = true
@@ -1964,6 +2346,11 @@ local function populateTimerPanel()
         row.ZIndex = 12
         row.Parent = tpScroll
         Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+
+        local rowStroke = Instance.new("UIStroke", row)
+        rowStroke.Color = THEME.Accent
+        rowStroke.Thickness = 1
+        rowStroke.Transparency = isSelected and 0 or 1
 
         local dot = Instance.new("Frame", row)
         dot.Size = UDim2.new(0, 7, 0, 7)
@@ -1979,7 +2366,7 @@ local function populateTimerPanel()
         bNameLabel.BackgroundTransparency = 1
         bNameLabel.Font = Enum.Font.GothamMedium
         bNameLabel.TextSize = 11
-        bNameLabel.TextColor3 = THEME.TextPrimary
+        bNameLabel.TextColor3 = isSelected and THEME.Accent or THEME.TextPrimary
         bNameLabel.TextXAlignment = Enum.TextXAlignment.Left
         bNameLabel.TextTruncate = Enum.TextTruncate.AtEnd
         bNameLabel.Text = name
@@ -2009,15 +2396,17 @@ local function populateTimerPanel()
 
         timerRowRefs[name] = {
             row = row,
+            rowStroke = rowStroke,
             dot = dot,
+            nameLabel = bNameLabel,
             timeLabel = timeLabel,
         }
 
         row.MouseButton1Click:Connect(function()
-            config.SelectedBoss = name
-            saveSettings()
+            toggleBossSelection(name)
+            rebuildWatchedBossCards()
+            updateDropdownItemsVisual()
             updateBossStatusUI()
-            populateDropdownItems()
         end)
     end
 
@@ -2047,6 +2436,187 @@ timerToggleBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ========================================================
+-- Bottom-Left & Bottom-Right Corner Resize Handles
+-- ========================================================
+local resizeTween = nil
+local resizeMode = nil -- "BL" | "BR"
+
+local function createCornerResizeHandle(side)
+    local isLeft = (side == "BL")
+    local handle = Instance.new("TextButton")
+    handle.Name = isLeft and "ResizeHandleBL" or "ResizeHandleBR"
+    handle.Size = UDim2.new(0, 24, 0, 24)
+    handle.Position = isLeft and UDim2.new(0, 0, 1, -24) or UDim2.new(1, -24, 1, -24)
+    handle.BackgroundTransparency = 1
+    handle.BorderSizePixel = 0
+    handle.AutoButtonColor = false
+    handle.Text = ""
+    handle.ZIndex = 30
+    handle.Visible = not config.GuiCollapsed
+    handle.Parent = mainFrame
+
+    local barH = Instance.new("Frame", handle)
+    barH.Size = UDim2.new(0, 9, 0, 2)
+    barH.Position = isLeft and UDim2.new(0, 5, 1, -7) or UDim2.new(1, -14, 1, -7)
+    barH.BackgroundColor3 = THEME.TextMuted
+    barH.BorderSizePixel = 0
+    barH.ZIndex = 31
+    Instance.new("UICorner", barH).CornerRadius = UDim.new(1, 0)
+
+    local barV = Instance.new("Frame", handle)
+    barV.Size = UDim2.new(0, 2, 0, 9)
+    barV.Position = isLeft and UDim2.new(0, 5, 1, -14) or UDim2.new(1, -7, 1, -14)
+    barV.BackgroundColor3 = THEME.TextMuted
+    barV.BorderSizePixel = 0
+    barV.ZIndex = 31
+    Instance.new("UICorner", barV).CornerRadius = UDim.new(1, 0)
+
+    local function setGripColor(col)
+        barH.BackgroundColor3 = col
+        barV.BackgroundColor3 = col
+    end
+
+    handle.MouseEnter:Connect(function()
+        if not resizeMode then
+            setGripColor(THEME.Accent)
+        end
+    end)
+
+    handle.MouseLeave:Connect(function()
+        if resizeMode ~= side then
+            setGripColor(THEME.TextMuted)
+        end
+    end)
+
+    return handle, setGripColor
+end
+
+local resizeHandleBL, setGripColorBL = createCornerResizeHandle("BL")
+local resizeHandleBR, setGripColorBR = createCornerResizeHandle("BR")
+
+do
+    local startMouse = nil
+    local startPos = nil
+    local startW, startH = DEFAULT_GUI_W, DEFAULT_GUI_H
+    local draggedEnough = false
+    local lastTapTime = 0
+    local lastTapSide = nil
+
+    local function beginResize(side, input)
+        if config.GuiCollapsed then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+            return
+        end
+
+        if resizeTween then
+            resizeTween:Cancel()
+            resizeTween = nil
+        end
+
+        resizeMode = side
+        draggedEnough = false
+        startMouse = input.Position
+        startPos = mainFrame.Position
+        startW = mainFrame.AbsoluteSize.X
+        startH = mainFrame.AbsoluteSize.Y
+
+        mainStroke.Color = THEME.Accent
+        if side == "BL" then
+            setGripColorBL(THEME.Accent)
+        else
+            setGripColorBR(THEME.Accent)
+        end
+        dragSizePill.Text = string.format("%d × %d", currentGuiW, currentGuiH)
+        dragSizePill.Visible = true
+    end
+
+    resizeHandleBL.InputBegan:Connect(function(input)
+        beginResize("BL", input)
+    end)
+
+    resizeHandleBR.InputBegan:Connect(function(input)
+        beginResize("BR", input)
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if not resizeMode then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+            return
+        end
+
+        local dx = input.Position.X - startMouse.X
+        local dy = input.Position.Y - startMouse.Y
+        if math.abs(dx) > 3 or math.abs(dy) > 3 then
+            draggedEnough = true
+        end
+
+        if resizeMode == "BR" then
+            local newW, newH = clampGuiSize(startW + dx, startH + dy)
+            currentGuiW, currentGuiH = newW, newH
+            mainFrame.Size = UDim2.new(0, newW, 0, newH)
+        elseif resizeMode == "BL" then
+            local newW, newH = clampGuiSize(startW - dx, startH + dy)
+            local actualDeltaW = newW - startW
+            currentGuiW, currentGuiH = newW, newH
+            mainFrame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset - actualDeltaW,
+                startPos.Y.Scale,
+                startPos.Y.Offset
+            )
+            mainFrame.Size = UDim2.new(0, newW, 0, newH)
+        end
+
+        dragSizePill.Text = string.format("%d × %d", currentGuiW, currentGuiH)
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if not resizeMode then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+            return
+        end
+
+        local finishedSide = resizeMode
+        resizeMode = nil
+        mainStroke.Color = THEME.Border
+        setGripColorBL(THEME.TextMuted)
+        setGripColorBR(THEME.TextMuted)
+        dragSizePill.Visible = false
+
+        if not draggedEnough then
+            local now = os.clock()
+            if lastTapSide == finishedSide and (now - lastTapTime) <= 0.35 then
+                lastTapTime = 0
+                lastTapSide = nil
+                currentGuiW, currentGuiH = clampGuiSize(DEFAULT_GUI_W, DEFAULT_GUI_H)
+                resizeTween = TweenService:Create(
+                    mainFrame,
+                    TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                    { Size = getExpandedSize() }
+                )
+                resizeTween:Play()
+                config.GuiSize = { W = currentGuiW, H = currentGuiH }
+                saveSettings()
+                return
+            else
+                lastTapTime = now
+                lastTapSide = finishedSide
+                return
+            end
+        end
+
+        config.GuiSize = { W = currentGuiW, H = currentGuiH }
+        config.GuiPos = {
+            XScale = mainFrame.Position.X.Scale,
+            XOffset = mainFrame.Position.X.Offset,
+            YScale = mainFrame.Position.Y.Scale,
+            YOffset = mainFrame.Position.Y.Offset,
+        }
+        saveSettings()
+    end)
+end
+
+-- ========================================================
 -- Collapse / Expand Logic
 -- ========================================================
 local collapseTween = nil
@@ -2055,6 +2625,8 @@ local function setCollapsed(collapsed, animate)
     collapseBtn.Text = collapsed and "+" or "−"
     headerMask.Visible = not collapsed
     headerDivider.Visible = not collapsed
+    resizeHandleBL.Visible = not collapsed
+    resizeHandleBR.Visible = not collapsed
 
     if collapsed then
         timerPanel.Visible = false
@@ -2062,6 +2634,7 @@ local function setCollapsed(collapsed, animate)
         timerToggleBtn.TextColor3 = THEME.TextPrimary
         dropdownListFrame.Visible = false
         arrowIcon.Text = "▼"
+        dragSizePill.Visible = false
     end
 
     if collapseTween then
@@ -2069,7 +2642,7 @@ local function setCollapsed(collapsed, animate)
         collapseTween = nil
     end
 
-    local targetSize = collapsed and COLLAPSED_SIZE or EXPANDED_SIZE
+    local targetSize = collapsed and getCollapsedSize() or getExpandedSize()
     if animate then
         if not collapsed then
             bodyContainer.Visible = true
@@ -2113,6 +2686,7 @@ updateActiveBadge()
 setActiveTab(config.ActiveTab or "Farm", false)
 populateDropdownItems()
 populateTimerPanel()
+rebuildWatchedBossCards()
 updateBossStatusUI()
 
 task.spawn(function()
