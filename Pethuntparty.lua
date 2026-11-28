@@ -636,128 +636,129 @@ end
 
 -- ========================================================
 -- Auto Next Endless (Walk into TowerWarp every 10 floors)
+-- Wrapped in IIFE so internal helpers don't consume top-level registers
 -- ========================================================
-local endlessMountByUs = false
-local endlessLastMountAt = 0
-local endlessWasWalking = false
+local AutoNextEndless = (function()
+    local mountByUs = false
+    local lastMountAt = 0
+    local wasWalking = false
 
-local function getEndlessControllers()
-    local ps = player:FindFirstChild("PlayerScripts")
-    local client = ps and ps:FindFirstChild("Client")
-    local ctrls = client and client:FindFirstChild("Controllers")
-    if not ctrls then return nil, nil end
-    local okPW, pw = pcall(require, ctrls:FindFirstChild("PathWalker"))
-    local okMR, mr = pcall(require, ctrls:FindFirstChild("MountRide"))
-    return (okPW and pw or nil), (okMR and mr or nil)
-end
+    local function getControllers()
+        local ps = player:FindFirstChild("PlayerScripts")
+        local client = ps and ps:FindFirstChild("Client")
+        local ctrls = client and client:FindFirstChild("Controllers")
+        if not ctrls then return nil, nil end
+        local okPW, pw = pcall(require, ctrls:FindFirstChild("PathWalker"))
+        local okMR, mr = pcall(require, ctrls:FindFirstChild("MountRide"))
+        return (okPW and pw or nil), (okMR and mr or nil)
+    end
 
-local function findNearestTowerWarp(rootPos)
-    local dungeonsFolder = workspace:FindFirstChild("Dungeons")
-    if not dungeonsFolder then return nil end
+    local function findNearestTowerWarp(rootPos)
+        local dungeonsFolder = workspace:FindFirstChild("Dungeons")
+        if not dungeonsFolder then return nil end
 
-    local bestPos = nil
-    local bestDist = 220
+        local bestPos = nil
+        local bestDist = 220
 
-    for _, run in ipairs(dungeonsFolder:GetChildren()) do
-        local warp = run:FindFirstChild("TowerWarp") or run:FindFirstChild("TowerWarp", true)
-        if warp then
-            local targetPart = warp:FindFirstChild("Disc")
-                or warp:FindFirstChild("Column")
-                or warp:FindFirstChildWhichIsA("BasePart", true)
-            if targetPart and targetPart:IsA("BasePart") then
-                local dx = targetPart.Position.X - rootPos.X
-                local dz = targetPart.Position.Z - rootPos.Z
-                local dist = math.sqrt(dx * dx + dz * dz)
-                if dist < bestDist then
-                    bestDist = dist
-                    bestPos = targetPart.Position
+        for _, run in ipairs(dungeonsFolder:GetChildren()) do
+            local warp = run:FindFirstChild("TowerWarp") or run:FindFirstChild("TowerWarp", true)
+            if warp then
+                local targetPart = warp:FindFirstChild("Disc")
+                    or warp:FindFirstChild("Column")
+                    or warp:FindFirstChildWhichIsA("BasePart", true)
+                if targetPart and targetPart:IsA("BasePart") then
+                    local dx = targetPart.Position.X - rootPos.X
+                    local dz = targetPart.Position.Z - rootPos.Z
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    if dist < bestDist then
+                        bestDist = dist
+                        bestPos = targetPart.Position
+                    end
                 end
             end
         end
+
+        return bestPos, bestDist
     end
 
-    return bestPos, bestDist
-end
-
-local function releaseEndlessMount()
-    if endlessMountByUs then
-        endlessMountByUs = false
-        local _, mr = getEndlessControllers()
-        if mr and mr.isRiding and mr.toggle and mr.isRiding() then
-            pcall(mr.toggle, false)
-        end
-    end
-end
-
-local function stepAutoNextEndless()
-    if not config.AutoNextEndless then
-        if endlessWasWalking then
-            endlessWasWalking = false
-            releaseEndlessMount()
-        end
-        return
-    end
-
-    -- Only active inside Endless Tower
-    if player:GetAttribute("DungeonRun") ~= "endless" then
-        if endlessWasWalking then
-            endlessWasWalking = false
-            releaseEndlessMount()
-        end
-        return
-    end
-
-    -- Wait for chest pickup or active BossDodge hazard first
-    if isMovingToChest or player:GetAttribute("DungeonChest") then
-        return
-    end
-    local bd = (typeof(getgenv) == "function" and getgenv().BossDodge) or _G.BossDodge
-    if bd and bd.GetStatus then
-        local mode = bd.GetStatus()
-        if mode and mode ~= "ready" then
-            return
-        end
-    end
-
-    local character = player.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not humanoid or not root or humanoid.Health <= 0 then
-        return
-    end
-
-    local warpPos, dist = findNearestTowerWarp(root.Position)
-    if not warpPos then
-        if endlessWasWalking then
-            endlessWasWalking = false
-            releaseEndlessMount()
-        end
-        return
-    end
-
-    local pw, mr = getEndlessControllers()
-    if pw and pw.stop then
-        pcall(pw.stop)
-    end
-
-    endlessWasWalking = true
-
-    if dist > 2.4 then
-        -- Mount if equipped and far from warp for fast entry
-        if dist > 10 and mr and mr.isRiding and mr.toggle and (player:GetAttribute("Mount") or "") ~= "" then
-            local now = os.clock()
-            if not mr.isRiding() and (now - endlessLastMountAt) >= 0.5 then
-                endlessLastMountAt = now
-                endlessMountByUs = true
-                pcall(mr.toggle, true)
+    local function releaseMount()
+        if mountByUs then
+            mountByUs = false
+            local _, mr = getControllers()
+            if mr and mr.isRiding and mr.toggle and mr.isRiding() then
+                pcall(mr.toggle, false)
             end
         end
-        humanoid:MoveTo(Vector3.new(warpPos.X, root.Position.Y, warpPos.Z))
-    else
-        -- Hold steadily inside the warp circle until teleport triggers
-        humanoid:MoveTo(root.Position)
     end
-end
+
+    local function reset()
+        wasWalking = false
+        releaseMount()
+    end
+
+    local function step()
+        if not config.AutoNextEndless then
+            if wasWalking then reset() end
+            return
+        end
+
+        if player:GetAttribute("DungeonRun") ~= "endless" then
+            if wasWalking then reset() end
+            return
+        end
+
+        if isMovingToChest or player:GetAttribute("DungeonChest") then
+            return
+        end
+
+        local bd = (typeof(getgenv) == "function" and getgenv().BossDodge) or _G.BossDodge
+        if bd and bd.GetStatus then
+            local mode = bd.GetStatus()
+            if mode and mode ~= "ready" then
+                return
+            end
+        end
+
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not humanoid or not root or humanoid.Health <= 0 then
+            return
+        end
+
+        local warpPos, dist = findNearestTowerWarp(root.Position)
+        if not warpPos then
+            if wasWalking then reset() end
+            return
+        end
+
+        local pw, mr = getControllers()
+        if pw and pw.stop then
+            pcall(pw.stop)
+        end
+
+        wasWalking = true
+
+        if dist > 2.4 then
+            if dist > 10 and mr and mr.isRiding and mr.toggle and (player:GetAttribute("Mount") or "") ~= "" then
+                local now = os.clock()
+                if not mr.isRiding() and (now - lastMountAt) >= 0.5 then
+                    lastMountAt = now
+                    mountByUs = true
+                    pcall(mr.toggle, true)
+                end
+            end
+            humanoid:MoveTo(Vector3.new(warpPos.X, root.Position.Y, warpPos.Z))
+        else
+            humanoid:MoveTo(root.Position)
+        end
+    end
+
+    return {
+        Step = step,
+        Reset = reset,
+    }
+end)()
 
 -- ========================================================
 -- Auto Dungeon Logic
@@ -2279,9 +2280,11 @@ if config.GuiPos and type(config.GuiPos) == "table" then
 end
 mainFrame.Position = defaultGuiPos
 
-local mainCorner = Instance.new("UICorner")
-mainCorner.CornerRadius = UDim.new(0, 14)
-mainCorner.Parent = mainFrame
+do
+    local mainCorner = Instance.new("UICorner")
+    mainCorner.CornerRadius = UDim.new(0, 14)
+    mainCorner.Parent = mainFrame
+end
 
 local mainStroke = Instance.new("UIStroke")
 mainStroke.Color = THEME.Border
@@ -2298,9 +2301,11 @@ header.BackgroundColor3 = THEME.Surface
 header.BorderSizePixel = 0
 header.Parent = mainFrame
 
-local headerCorner = Instance.new("UICorner")
-headerCorner.CornerRadius = UDim.new(0, 14)
-headerCorner.Parent = header
+do
+    local headerCorner = Instance.new("UICorner")
+    headerCorner.CornerRadius = UDim.new(0, 14)
+    headerCorner.Parent = header
+end
 
 local headerMask = Instance.new("Frame")
 headerMask.Name = "HeaderMask"
@@ -2429,20 +2434,22 @@ tabBar.BackgroundColor3 = THEME.Surface
 tabBar.BorderSizePixel = 0
 tabBar.Parent = bodyContainer
 Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 9)
-local tabBarStroke = Instance.new("UIStroke", tabBar)
-tabBarStroke.Color = THEME.Border
-tabBarStroke.Thickness = 1
+do
+    local tabBarStroke = Instance.new("UIStroke", tabBar)
+    tabBarStroke.Color = THEME.Border
+    tabBarStroke.Thickness = 1
 
-local tabLayout = Instance.new("UIListLayout")
-tabLayout.FillDirection = Enum.FillDirection.Horizontal
-tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-tabLayout.Padding = UDim.new(0, 4)
-tabLayout.Parent = tabBar
+    local tabLayout = Instance.new("UIListLayout")
+    tabLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    tabLayout.Padding = UDim.new(0, 4)
+    tabLayout.Parent = tabBar
 
-local tabPadding = Instance.new("UIPadding", tabBar)
-tabPadding.PaddingLeft = UDim.new(0, 4)
-tabPadding.PaddingRight = UDim.new(0, 4)
+    local tabPadding = Instance.new("UIPadding", tabBar)
+    tabPadding.PaddingLeft = UDim.new(0, 4)
+    tabPadding.PaddingRight = UDim.new(0, 4)
+end
 
 local tabButtons = {}
 local tabPages = {}
@@ -2552,9 +2559,11 @@ dragSizePill.Visible = false
 dragSizePill.ZIndex = 35
 dragSizePill.Parent = mainFrame
 Instance.new("UICorner", dragSizePill).CornerRadius = UDim.new(1, 0)
-local pillStroke = Instance.new("UIStroke", dragSizePill)
-pillStroke.Color = THEME.Accent
-pillStroke.Thickness = 1
+do
+    local pillStroke = Instance.new("UIStroke", dragSizePill)
+    pillStroke.Color = THEME.Accent
+    pillStroke.Thickness = 1
+end
 
 -- ========================================================
 -- Active Badge Updater
@@ -2689,9 +2698,11 @@ end
 -- ========================================================
 -- TAB 1: FARM PAGE
 -- ========================================================
-local farmList = Instance.new("UIListLayout", farmPage)
-farmList.Padding = UDim.new(0, 8)
-farmList.SortOrder = Enum.SortOrder.LayoutOrder
+do
+    local farmList = Instance.new("UIListLayout", farmPage)
+    farmList.Padding = UDim.new(0, 8)
+    farmList.SortOrder = Enum.SortOrder.LayoutOrder
+end
 
 local attackSwitch = createSwitch(farmPage, "AutoAttackSwitch", "Auto Attack", "ซิงค์ปุ่มโจมตีอัตโนมัติ  •  คีย์ลัด [R]", 1, function(state)
     config.AutoAttack = state
@@ -2741,17 +2752,18 @@ local autoNextEndlessSwitch = createSwitch(farmPage, "AutoNextEndlessSwitch", "a
     config.AutoNextEndless = state
     saveSettings()
     if not state then
-        endlessWasWalking = false
-        releaseEndlessMount()
+        AutoNextEndless.Reset()
     end
 end)
 
 -- ========================================================
 -- TAB 2: DUNGEON PAGE
 -- ========================================================
-local dungeonList = Instance.new("UIListLayout", dungeonPage)
-dungeonList.Padding = UDim.new(0, 8)
-dungeonList.SortOrder = Enum.SortOrder.LayoutOrder
+do
+    local dungeonList = Instance.new("UIListLayout", dungeonPage)
+    dungeonList.Padding = UDim.new(0, 8)
+    dungeonList.SortOrder = Enum.SortOrder.LayoutOrder
+end
 
 -- Live Dungeon Status Pill
 local dgStatusCard = Instance.new("Frame")
@@ -2762,9 +2774,11 @@ dgStatusCard.BorderSizePixel = 0
 dgStatusCard.LayoutOrder = 1
 dgStatusCard.Parent = dungeonPage
 Instance.new("UICorner", dgStatusCard).CornerRadius = UDim.new(0, 10)
-local dgStroke = Instance.new("UIStroke", dgStatusCard)
-dgStroke.Color = THEME.Border
-dgStroke.Thickness = 1
+do
+    local dgStroke = Instance.new("UIStroke", dgStatusCard)
+    dgStroke.Color = THEME.Border
+    dgStroke.Thickness = 1
+end
 
 local dgDot = Instance.new("Frame", dgStatusCard)
 dgDot.Size = UDim2.new(0, 8, 0, 8)
@@ -2863,19 +2877,21 @@ dgFilterCard.BorderSizePixel = 0
 dgFilterCard.LayoutOrder = 3
 dgFilterCard.Parent = dungeonPage
 Instance.new("UICorner", dgFilterCard).CornerRadius = UDim.new(0, 10)
-local dgFilterStroke = Instance.new("UIStroke", dgFilterCard)
-dgFilterStroke.Color = THEME.Border
-dgFilterStroke.Thickness = 1
+do
+    local dgFilterStroke = Instance.new("UIStroke", dgFilterCard)
+    dgFilterStroke.Color = THEME.Border
+    dgFilterStroke.Thickness = 1
 
-local dgFilterPad = Instance.new("UIPadding", dgFilterCard)
-dgFilterPad.PaddingTop = UDim.new(0, 7)
-dgFilterPad.PaddingBottom = UDim.new(0, 7)
-dgFilterPad.PaddingLeft = UDim.new(0, 8)
-dgFilterPad.PaddingRight = UDim.new(0, 8)
+    local dgFilterPad = Instance.new("UIPadding", dgFilterCard)
+    dgFilterPad.PaddingTop = UDim.new(0, 7)
+    dgFilterPad.PaddingBottom = UDim.new(0, 7)
+    dgFilterPad.PaddingLeft = UDim.new(0, 8)
+    dgFilterPad.PaddingRight = UDim.new(0, 8)
 
-local dgFilterLayout = Instance.new("UIListLayout", dgFilterCard)
-dgFilterLayout.Padding = UDim.new(0, 4)
-dgFilterLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    local dgFilterLayout = Instance.new("UIListLayout", dgFilterCard)
+    dgFilterLayout.Padding = UDim.new(0, 4)
+    dgFilterLayout.SortOrder = Enum.SortOrder.LayoutOrder
+end
 
 local cryptSwitch = createMiniSwitch(dgFilterCard, "DungeonCryptSwitch", "Grim Antler's Crypt", 1, function(state)
     config.DungeonCrypt = state
@@ -2901,9 +2917,11 @@ diffCard.BorderSizePixel = 0
 diffCard.LayoutOrder = 4
 diffCard.Parent = dungeonPage
 Instance.new("UICorner", diffCard).CornerRadius = UDim.new(0, 10)
-local diffCardStroke = Instance.new("UIStroke", diffCard)
-diffCardStroke.Color = THEME.Border
-diffCardStroke.Thickness = 1
+do
+    local diffCardStroke = Instance.new("UIStroke", diffCard)
+    diffCardStroke.Color = THEME.Border
+    diffCardStroke.Thickness = 1
+end
 
 local diffHeader = Instance.new("TextLabel", diffCard)
 diffHeader.Size = UDim2.new(1, -24, 0, 18)
@@ -2922,11 +2940,13 @@ diffSegmentHolder.BackgroundColor3 = THEME.Bg
 diffSegmentHolder.BorderSizePixel = 0
 Instance.new("UICorner", diffSegmentHolder).CornerRadius = UDim.new(0, 8)
 
-local diffSegLayout = Instance.new("UIListLayout", diffSegmentHolder)
-diffSegLayout.FillDirection = Enum.FillDirection.Horizontal
-diffSegLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-diffSegLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-diffSegLayout.Padding = UDim.new(0, 4)
+do
+    local diffSegLayout = Instance.new("UIListLayout", diffSegmentHolder)
+    diffSegLayout.FillDirection = Enum.FillDirection.Horizontal
+    diffSegLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    diffSegLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    diffSegLayout.Padding = UDim.new(0, 4)
+end
 
 local diffButtons = {}
 local diffOptions = {
@@ -3022,9 +3042,11 @@ dropdownBtn.AutoButtonColor = false
 dropdownBtn.ZIndex = 5
 dropdownBtn.Parent = bossPage
 Instance.new("UICorner", dropdownBtn).CornerRadius = UDim.new(0, 10)
-local ddStroke = Instance.new("UIStroke", dropdownBtn)
-ddStroke.Color = THEME.BorderHi
-ddStroke.Thickness = 1
+do
+    local ddStroke = Instance.new("UIStroke", dropdownBtn)
+    ddStroke.Color = THEME.BorderHi
+    ddStroke.Thickness = 1
+end
 
 local selectedLabel = Instance.new("TextLabel", dropdownBtn)
 selectedLabel.Size = UDim2.new(1, -38, 1, 0)
@@ -3056,9 +3078,11 @@ statusCard.Position = UDim2.new(0, 0, 0, 40)
 statusCard.BackgroundColor3 = THEME.Surface
 statusCard.BorderSizePixel = 0
 Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 10)
-local scStroke = Instance.new("UIStroke", statusCard)
-scStroke.Color = THEME.Border
-scStroke.Thickness = 1
+do
+    local scStroke = Instance.new("UIStroke", statusCard)
+    scStroke.Color = THEME.Border
+    scStroke.Thickness = 1
+end
 
 local watchHeader = Instance.new("Frame", statusCard)
 watchHeader.Name = "WatchHeader"
@@ -3115,12 +3139,14 @@ watchedScroll.ScrollBarThickness = 4
 watchedScroll.ScrollBarImageColor3 = THEME.BorderHi
 watchedScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 
-local watchedLayout = Instance.new("UIListLayout", watchedScroll)
-watchedLayout.Padding = UDim.new(0, 5)
-watchedLayout.SortOrder = Enum.SortOrder.LayoutOrder
-watchedLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-    watchedScroll.CanvasSize = UDim2.new(0, 0, 0, watchedLayout.AbsoluteContentSize.Y + 4)
-end)
+do
+    local watchedLayout = Instance.new("UIListLayout", watchedScroll)
+    watchedLayout.Padding = UDim.new(0, 5)
+    watchedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    watchedLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        watchedScroll.CanvasSize = UDim2.new(0, 0, 0, watchedLayout.AbsoluteContentSize.Y + 4)
+    end)
+end
 
 local emptyWatchLabel = Instance.new("TextLabel", statusCard)
 emptyWatchLabel.Name = "EmptyWatchLabel"
@@ -3145,9 +3171,11 @@ timerToggleBtn.Font = Enum.Font.GothamBold
 timerToggleBtn.TextSize = 11
 timerToggleBtn.TextColor3 = THEME.TextPrimary
 Instance.new("UICorner", timerToggleBtn).CornerRadius = UDim.new(0, 9)
-local ttStroke = Instance.new("UIStroke", timerToggleBtn)
-ttStroke.Color = THEME.BorderHi
-ttStroke.Thickness = 1
+do
+    local ttStroke = Instance.new("UIStroke", timerToggleBtn)
+    ttStroke.Color = THEME.BorderHi
+    ttStroke.Thickness = 1
+end
 
 -- Action Row 2: Server Hop Button (Anchored to Bottom)
 local hopBtn = Instance.new("TextButton", bossPage)
@@ -3161,9 +3189,11 @@ hopBtn.Font = Enum.Font.GothamBold
 hopBtn.TextSize = 11
 hopBtn.TextColor3 = Color3.fromRGB(226, 238, 255)
 Instance.new("UICorner", hopBtn).CornerRadius = UDim.new(0, 9)
-local hopStroke = Instance.new("UIStroke", hopBtn)
-hopStroke.Color = Color3.fromRGB(64, 96, 168)
-hopStroke.Thickness = 1
+do
+    local hopStroke = Instance.new("UIStroke", hopBtn)
+    hopStroke.Color = Color3.fromRGB(64, 96, 168)
+    hopStroke.Thickness = 1
+end
 
 local isHopping = false
 local function serverHop()
@@ -3238,9 +3268,11 @@ dropdownListFrame.ZIndex = 20
 Instance.new("UICorner", dropdownListFrame).CornerRadius = UDim.new(0, 10)
 local ddlSizeLimit = Instance.new("UISizeConstraint", dropdownListFrame)
 ddlSizeLimit.MaxSize = Vector2.new(9999, 280)
-local ddlStroke = Instance.new("UIStroke", dropdownListFrame)
-ddlStroke.Color = THEME.BorderHi
-ddlStroke.Thickness = 1.5
+do
+    local ddlStroke = Instance.new("UIStroke", dropdownListFrame)
+    ddlStroke.Color = THEME.BorderHi
+    ddlStroke.Thickness = 1.5
+end
 
 local scrollList = Instance.new("ScrollingFrame", dropdownListFrame)
 scrollList.Size = UDim2.new(1, -8, 1, -10)
@@ -3251,12 +3283,14 @@ scrollList.ScrollBarImageColor3 = THEME.BorderHi
 scrollList.CanvasSize = UDim2.new(0, 0, 0, 0)
 scrollList.ZIndex = 21
 
-local listLayout = Instance.new("UIListLayout", scrollList)
-listLayout.Padding = UDim.new(0, 4)
-listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-    scrollList.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 6)
-end)
+do
+    local listLayout = Instance.new("UIListLayout", scrollList)
+    listLayout.Padding = UDim.new(0, 4)
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        scrollList.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 6)
+    end)
+end
 
 -- ========================================================
 -- All Boss Timers Side Panel
@@ -3270,9 +3304,11 @@ timerPanel.BorderSizePixel = 0
 timerPanel.Visible = false
 timerPanel.ZIndex = 10
 Instance.new("UICorner", timerPanel).CornerRadius = UDim.new(0, 14)
-local tpPanelStroke = Instance.new("UIStroke", timerPanel)
-tpPanelStroke.Color = THEME.Border
-tpPanelStroke.Thickness = 1.5
+do
+    local tpPanelStroke = Instance.new("UIStroke", timerPanel)
+    tpPanelStroke.Color = THEME.Border
+    tpPanelStroke.Thickness = 1.5
+end
 
 local tpHeader = Instance.new("Frame", timerPanel)
 tpHeader.Size = UDim2.new(1, 0, 0, 44)
@@ -3308,12 +3344,14 @@ tpScroll.ScrollBarImageColor3 = THEME.BorderHi
 tpScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 tpScroll.ZIndex = 11
 
-local tpLayout = Instance.new("UIListLayout", tpScroll)
-tpLayout.Padding = UDim.new(0, 4)
-tpLayout.SortOrder = Enum.SortOrder.LayoutOrder
-tpLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-    tpScroll.CanvasSize = UDim2.new(0, 0, 0, tpLayout.AbsoluteContentSize.Y + 6)
-end)
+do
+    local tpLayout = Instance.new("UIListLayout", tpScroll)
+    tpLayout.Padding = UDim.new(0, 4)
+    tpLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tpLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        tpScroll.CanvasSize = UDim2.new(0, 0, 0, tpLayout.AbsoluteContentSize.Y + 6)
+    end)
+end
 
 local timerRowRefs = {}
 local dropdownItemRefs = {}
@@ -3834,7 +3872,7 @@ end
 local resizeHandleBL, setGripColorBL = createCornerResizeHandle("BL")
 local resizeHandleBR, setGripColorBR = createCornerResizeHandle("BR")
 
-do
+;(function()
     local startMouse = nil
     local startPos = nil
     local startW, startH = DEFAULT_GUI_W, DEFAULT_GUI_H
@@ -3954,7 +3992,7 @@ do
         }
         saveSettings()
     end)
-end
+end)()
 
 -- ========================================================
 -- Collapse / Expand Logic
@@ -4186,7 +4224,7 @@ task.spawn(function()
 end)
 
 -- 3c. Auto Next Endless (Heartbeat so MoveTo beats Auto-Hunt cleanly, auto-cleans on hub reload)
-do
+;(function()
     local RunService = game:GetService("RunService")
     local endlessConn
     endlessConn = RunService.Heartbeat:Connect(function()
@@ -4194,12 +4232,12 @@ do
             if endlessConn then
                 endlessConn:Disconnect()
             end
-            releaseEndlessMount()
+            AutoNextEndless.Reset()
             return
         end
-        pcall(stepAutoNextEndless)
+        pcall(AutoNextEndless.Step)
     end)
-end
+end)()
 
 -- 4. Auto Enter Dungeon
 task.spawn(function()
