@@ -30,6 +30,9 @@ local config = {
     AutoChest = false,
     AutoReplay = false,
     AutoRejoin = false,
+    BossDodg = false,
+    AutoRespawn = false,
+    AutoNextEndless = false,
     -- Dungeon
     AutoDungeon = false,
     SelectedDungeon = "all",
@@ -549,6 +552,214 @@ local function triggerReplayButton()
 end
 
 -- ========================================================
+-- Auto Respawn (Knocked Out Popup)
+-- ========================================================
+local lastRespawnClick = 0
+
+local function isGuiChainVisible(obj)
+    local cur = obj
+    while cur and cur ~= playerGui do
+        if cur.Name == "x2shift_PetHuntHub" then
+            return false
+        end
+        if cur:IsA("ScreenGui") then
+            if not cur.Enabled then return false end
+        elseif cur:IsA("GuiObject") then
+            if not cur.Visible then return false end
+        end
+        cur = cur.Parent
+    end
+    return cur == playerGui
+end
+
+local function triggerRespawnButton()
+    local now = os.clock()
+    if (now - lastRespawnClick) < 1.0 then return end
+
+    pcall(function()
+        for _, d in ipairs(playerGui:GetDescendants()) do
+            if d:IsA("GuiButton") and d.Visible and d.Active ~= false and isGuiChainVisible(d) then
+                local matched = false
+                local blockedZero = false
+
+                local function inspectText(rawText)
+                    if type(rawText) ~= "string" or rawText == "" then return end
+                    local upper = rawText:upper()
+                    if upper:find("0%s*LEFT") then
+                        blockedZero = true
+                    end
+                    if upper:find("RESPAWN") or rawText:find("เกิดใหม่") or rawText:find("ฟื้นคืนชีพ") then
+                        matched = true
+                    end
+                end
+
+                if d:IsA("TextButton") then
+                    inspectText(d.Text)
+                end
+                for _, child in ipairs(d:GetDescendants()) do
+                    if child:IsA("TextLabel") then
+                        inspectText(child.Text)
+                    end
+                end
+
+                if matched and not blockedZero then
+                    local clicked = false
+                    if getconnections then
+                        for _, c in ipairs(getconnections(d.Activated)) do
+                            c:Fire()
+                            clicked = true
+                        end
+                    end
+                    if not clicked and firesignal then
+                        firesignal(d.Activated)
+                        clicked = true
+                    end
+                    if not clicked and getconnections then
+                        for _, c in ipairs(getconnections(d.MouseButton1Click)) do
+                            c:Fire()
+                            clicked = true
+                        end
+                    end
+                    if not clicked and firesignal then
+                        firesignal(d.MouseButton1Click)
+                        clicked = true
+                    end
+                    if clicked then
+                        lastRespawnClick = now
+                        return
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- ========================================================
+-- Auto Next Endless (Walk into TowerWarp every 10 floors)
+-- ========================================================
+local endlessMountByUs = false
+local endlessLastMountAt = 0
+local endlessWasWalking = false
+
+local function getEndlessControllers()
+    local ps = player:FindFirstChild("PlayerScripts")
+    local client = ps and ps:FindFirstChild("Client")
+    local ctrls = client and client:FindFirstChild("Controllers")
+    if not ctrls then return nil, nil end
+    local okPW, pw = pcall(require, ctrls:FindFirstChild("PathWalker"))
+    local okMR, mr = pcall(require, ctrls:FindFirstChild("MountRide"))
+    return (okPW and pw or nil), (okMR and mr or nil)
+end
+
+local function findNearestTowerWarp(rootPos)
+    local dungeonsFolder = workspace:FindFirstChild("Dungeons")
+    if not dungeonsFolder then return nil end
+
+    local bestPos = nil
+    local bestDist = 220
+
+    for _, run in ipairs(dungeonsFolder:GetChildren()) do
+        local warp = run:FindFirstChild("TowerWarp") or run:FindFirstChild("TowerWarp", true)
+        if warp then
+            local targetPart = warp:FindFirstChild("Disc")
+                or warp:FindFirstChild("Column")
+                or warp:FindFirstChildWhichIsA("BasePart", true)
+            if targetPart and targetPart:IsA("BasePart") then
+                local dx = targetPart.Position.X - rootPos.X
+                local dz = targetPart.Position.Z - rootPos.Z
+                local dist = math.sqrt(dx * dx + dz * dz)
+                if dist < bestDist then
+                    bestDist = dist
+                    bestPos = targetPart.Position
+                end
+            end
+        end
+    end
+
+    return bestPos, bestDist
+end
+
+local function releaseEndlessMount()
+    if endlessMountByUs then
+        endlessMountByUs = false
+        local _, mr = getEndlessControllers()
+        if mr and mr.isRiding and mr.toggle and mr.isRiding() then
+            pcall(mr.toggle, false)
+        end
+    end
+end
+
+local function stepAutoNextEndless()
+    if not config.AutoNextEndless then
+        if endlessWasWalking then
+            endlessWasWalking = false
+            releaseEndlessMount()
+        end
+        return
+    end
+
+    -- Only active inside Endless Tower
+    if player:GetAttribute("DungeonRun") ~= "endless" then
+        if endlessWasWalking then
+            endlessWasWalking = false
+            releaseEndlessMount()
+        end
+        return
+    end
+
+    -- Wait for chest pickup or active BossDodge hazard first
+    if isMovingToChest or player:GetAttribute("DungeonChest") then
+        return
+    end
+    local bd = (typeof(getgenv) == "function" and getgenv().BossDodge) or _G.BossDodge
+    if bd and bd.GetStatus then
+        local mode = bd.GetStatus()
+        if mode and mode ~= "ready" then
+            return
+        end
+    end
+
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not root or humanoid.Health <= 0 then
+        return
+    end
+
+    local warpPos, dist = findNearestTowerWarp(root.Position)
+    if not warpPos then
+        if endlessWasWalking then
+            endlessWasWalking = false
+            releaseEndlessMount()
+        end
+        return
+    end
+
+    local pw, mr = getEndlessControllers()
+    if pw and pw.stop then
+        pcall(pw.stop)
+    end
+
+    endlessWasWalking = true
+
+    if dist > 2.4 then
+        -- Mount if equipped and far from warp for fast entry
+        if dist > 10 and mr and mr.isRiding and mr.toggle and (player:GetAttribute("Mount") or "") ~= "" then
+            local now = os.clock()
+            if not mr.isRiding() and (now - endlessLastMountAt) >= 0.5 then
+                endlessLastMountAt = now
+                endlessMountByUs = true
+                pcall(mr.toggle, true)
+            end
+        end
+        humanoid:MoveTo(Vector3.new(warpPos.X, root.Position.Y, warpPos.Z))
+    else
+        -- Hold steadily inside the warp circle until teleport triggers
+        humanoid:MoveTo(root.Position)
+    end
+end
+
+-- ========================================================
 -- Auto Dungeon Logic
 -- ========================================================
 local function getDungeonsConfig()
@@ -863,6 +1074,1109 @@ local function getBossStatusInfo(bossName)
 
     return "WAITING", "ยังไม่เกิด", Color3.fromRGB(248, 113, 113)
 end
+
+-- ========================================================
+-- Headless Boss Auto-Dodge Module (BossDodg)
+-- ========================================================
+local BossDodge = (function()
+-- Luau | boss_dodge.luau | Headless Boss Auto-Dodge Module (No UI / No Drawing)
+-- Priority: 1. Yellow (Tower/Stack/Banner) > 2. White (Safe/Lane) > 3. Light-Red (Potion Seal) > 4. Red (AoE)
+-- Exposes clean API table (returned + stored in getgenv().BossDodge) for easy wiring into any UI:
+--   BossDodge.SetEnabled(bool)
+--   BossDodge.IsEnabled() -> bool
+--   BossDodge.SetAutoMount(bool)
+--   BossDodge.SetUseDash(bool)
+--   BossDodge.SetAutoSprint(bool)
+--   BossDodge.GetStatus() -> mode, text
+--   BossDodge.Config
+--   BossDodge.Destroy()
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+-- Cleanup any previous instance so re-running never duplicates connections
+local _env = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(_env.__BossDodgeCleanup) == "function" then
+	pcall(_env.__BossDodgeCleanup)
+end
+
+local conns = {}
+local isAlive = true
+
+local function connect(sig, fn)
+	local c = sig:Connect(fn)
+	table.insert(conns, c)
+	return c
+end
+
+local LocalPlayer = Players.LocalPlayer
+local Controllers = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Controllers")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+local okTC, TargetController = pcall(require, Controllers:WaitForChild("TargetController"))
+local okMC, MoveController = pcall(require, Controllers:WaitForChild("MoveController"))
+local okMR, MountRide = pcall(require, Controllers:WaitForChild("MountRide"))
+local okPW, PathWalker = pcall(require, Controllers:WaitForChild("PathWalker"))
+local okZ, Zones = pcall(require, Shared:WaitForChild("Config"):WaitForChild("Zones"))
+local okDG, DungeonsCfg = pcall(require, Shared:WaitForChild("Config"):WaitForChild("Dungeons"))
+
+local EffectRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Effect")
+
+-- Build exact lookup of boss skills that inflict Potion Seal (e.g. Lantern Hex, Bad Luck)
+local SEAL_SKILL_NAMES = {
+	["Lantern Hex"] = true,
+	["Bad Luck"] = true,
+}
+if okDG and type(DungeonsCfg) == "table" and type(DungeonsCfg.fights) == "table" then
+	for _, fight in pairs(DungeonsCfg.fights) do
+		for _, listKey in ipairs({ "skills", "phaseSkills" }) do
+			local list = fight[listKey]
+			if type(list) == "table" then
+				for _, sk in ipairs(list) do
+					if type(sk) == "table" and sk.seal and type(sk.name) == "string" then
+						SEAL_SKILL_NAMES[sk.name] = true
+					end
+				end
+			end
+		end
+	end
+end
+
+local function isPotionSealCast(cast, shapeObj)
+	if cast and type(cast.name) == "string" and SEAL_SKILL_NAMES[cast.name] then
+		return true
+	end
+	if cast and cast.shape == "mark" and shapeObj and shapeObj._locked then
+		return true
+	end
+	return false
+end
+
+--------------------------------------------------------------------------------
+-- Configuration
+--------------------------------------------------------------------------------
+local CONFIG = {
+	enabled = config.BossDodg == true,
+	useAutoMount = true,
+	useDash = true,
+	useAutoSprint = true,
+	hazardMargin = 2.6,
+	safeInset = 1.6,
+	lavaMargin = 3.2,
+	maxTrackRange = 240,
+	dashMinDistRed = 7.0,
+	dashMinDistStandIn = 5.5,
+	dashMaxTimeLeft = 1.8,
+	dashCooldown = 0.94,
+	mountRetryInterval = 0.45,
+}
+
+--------------------------------------------------------------------------------
+-- State
+--------------------------------------------------------------------------------
+local activeCasts = {}
+local activePuddles = {}
+local activeLava = {}
+
+local currentSafeGoal = nil
+local lastGoalTime = 0
+local lastDashTime = 0
+local lastMountAttempt = 0
+local mountedByUs = false
+local wasDodging = false
+local enabledSprintByUs = false
+local statusText = "READY"
+local statusMode = "ready" -- "ready" | "stand_yellow" | "stand_white" | "dodge_seal" | "dodge_red" | "holding"
+
+--------------------------------------------------------------------------------
+-- Mount & Sprint Helpers
+--------------------------------------------------------------------------------
+local function hasEquippedMount()
+	return (LocalPlayer:GetAttribute("Mount") or "") ~= ""
+end
+
+local function isCurrentlyRiding()
+	return okMR and MountRide and MountRide.isRiding and MountRide.isRiding() == true
+end
+
+local function ensureMountOn(now)
+	if not CONFIG.useAutoMount or not okMR or not MountRide or not MountRide.toggle then
+		return
+	end
+	if not hasEquippedMount() or isCurrentlyRiding() then
+		return
+	end
+	if (now - lastMountAttempt) < CONFIG.mountRetryInterval then
+		return
+	end
+	lastMountAttempt = now
+	mountedByUs = true
+	pcall(MountRide.toggle, true)
+end
+
+local function restoreMountIfNeeded()
+	if mountedByUs then
+		mountedByUs = false
+		if isCurrentlyRiding() and okMR and MountRide and MountRide.toggle then
+			pcall(MountRide.toggle, false)
+		end
+	end
+end
+
+local function ensureSprintOn()
+	if not CONFIG.useAutoSprint then
+		return
+	end
+	if okMC and MoveController and MoveController.isRunning and MoveController.toggleRun then
+		if not MoveController.isRunning() then
+			enabledSprintByUs = true
+			pcall(MoveController.toggleRun)
+		end
+	end
+end
+
+local function restoreSprintIfNeeded()
+	if enabledSprintByUs then
+		enabledSprintByUs = false
+		if okMC and MoveController and MoveController.isRunning and MoveController.toggleRun then
+			if MoveController.isRunning() then
+				pcall(MoveController.toggleRun)
+			end
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Geometry & Walkability Helpers
+--------------------------------------------------------------------------------
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function flatDist(a, b)
+	local dx = a.X - b.X
+	local dz = a.Z - b.Z
+	return math.sqrt(dx * dx + dz * dz)
+end
+
+local function flatUnit(v)
+	local f = Vector3.new(v.X, 0, v.Z)
+	local m = f.Magnitude
+	if m < 1e-4 then
+		return Vector3.new(1, 0, 0)
+	end
+	return f / m
+end
+
+local function getCharacter()
+	local char = LocalPlayer.Character
+	if not char then
+		return nil, nil, nil
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if hum and root and hum.Health > 0 then
+		return char, hum, root
+	end
+	return nil, nil, nil
+end
+
+local groundRayParams = RaycastParams.new()
+groundRayParams.FilterType = Enum.RaycastFilterType.Exclude
+groundRayParams.RespectCanCollide = true
+
+local function buildRaycastExclude()
+	local excl = {}
+	local char = LocalPlayer.Character
+	local monsters = Workspace:FindFirstChild("Monsters")
+	local bossFx = Workspace:FindFirstChild("BossFx")
+	if char then table.insert(excl, char) end
+	if monsters then table.insert(excl, monsters) end
+	if bossFx then table.insert(excl, bossFx) end
+	return excl
+end
+
+local function isWalkablePoint(pos, fromPos)
+	if okZ and Zones and Zones.isOnLand then
+		if not Zones.isOnLand(pos, 1.8) then
+			return false
+		end
+	end
+	groundRayParams.FilterDescendantsInstances = buildRaycastExclude()
+	local hit = Workspace:Raycast(Vector3.new(pos.X, fromPos.Y + 6, pos.Z), Vector3.new(0, -18, 0), groundRayParams)
+	if not hit or math.abs(hit.Position.Y - fromPos.Y) > 7.0 then
+		return false
+	end
+	return true
+end
+
+local function isPathBlocked(fromPos, toPos)
+	local delta = Vector3.new(toPos.X - fromPos.X, 0, toPos.Z - fromPos.Z)
+	if delta.Magnitude < 1.5 then
+		return false
+	end
+	groundRayParams.FilterDescendantsInstances = buildRaycastExclude()
+	return Workspace:Raycast(fromPos + Vector3.new(0, 1.8, 0), delta, groundRayParams) ~= nil
+end
+
+--------------------------------------------------------------------------------
+-- Boss Effect Event Tracking
+--------------------------------------------------------------------------------
+local function getFollowCenter(shape)
+	if shape.follow and not shape._locked then
+		local p = Players:GetPlayerByUserId(shape.follow)
+		local ch = p and p.Character
+		local r = ch and ch:FindFirstChild("HumanoidRootPart")
+		if r then
+			return Vector3.new(r.Position.X, shape.center.Y, r.Position.Z)
+		end
+	end
+	return shape.center
+end
+
+local function wallGateCenter(gate, elapsedSinceWindup)
+	local swing = gate.swing or 0
+	if swing == 0 then
+		return gate.at
+	end
+	local period = gate.period or 3
+	return gate.at + swing * math.sin(6.283185307179586 * math.max(0, elapsedSinceWindup) / period)
+end
+
+local function cloneShape(s)
+	local copy = {}
+	for k, v in pairs(s) do
+		if k == "gates" and type(v) == "table" then
+			local g = {}
+			for i, gate in ipairs(v) do
+				local gc = {}
+				for gk, gv in pairs(gate) do
+					gc[gk] = gv
+				end
+				g[i] = gc
+			end
+			copy.gates = g
+		else
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
+local function countOtherPlayersInCircle(center, radius)
+	local count = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then
+			local ch = p.Character
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			local r = ch and ch:FindFirstChild("HumanoidRootPart")
+			if hum and r and hum.Health > 0 and flatDist(r.Position, center) <= radius then
+				count += 1
+			end
+		end
+	end
+	return count
+end
+
+local function onEffect(kind, data)
+	if type(data) ~= "table" then
+		return
+	end
+	local now = os.clock()
+
+	if kind == "BossCast" then
+		local _, _, root = getCharacter()
+		local refPos = data.boss
+			or (data.shapes and data.shapes[1] and data.shapes[1].center)
+			or (data.arena and data.arena.center)
+		if root and refPos and flatDist(root.Position, refPos) > CONFIG.maxTrackRange then
+			return
+		end
+
+		local id = data.id or now
+		local windup = tonumber(data.windup) or 2.0
+		local maxEnd = now + windup + 0.25
+
+		local shapes = {}
+		if type(data.shapes) == "table" then
+			for i, s in ipairs(data.shapes) do
+				local sc = cloneShape(s)
+				shapes[i] = sc
+				if sc.kind == "wall" then
+					local wallEnd = now + windup + (sc.delay or 0) + (sc.travel or 3) + 0.25
+					if wallEnd > maxEnd then
+						maxEnd = wallEnd
+					end
+				end
+			end
+		end
+
+		activeCasts[id] = {
+			id = id,
+			model = data.model,
+			boss = data.boss,
+			name = data.name or data.shape or "Boss Attack",
+			shape = data.shape,
+			arena = data.arena,
+			shapes = shapes,
+			windup = windup,
+			startedAt = now,
+			endsAt = maxEnd,
+			litBanners = {},
+		}
+	elseif kind == "BossLock" then
+		local cast = activeCasts[data.id]
+		if cast and type(data.shapes) == "table" then
+			for idx, lockedShape in pairs(data.shapes) do
+				local s = cast.shapes[idx]
+				if s and lockedShape and lockedShape.center then
+					s.center = lockedShape.center
+					s._locked = true
+				end
+			end
+			lastGoalTime = 0
+		end
+	elseif kind == "BossBanner" then
+		local cast = activeCasts[data.id]
+		if cast and data.index then
+			cast.litBanners[data.index] = true
+		end
+	elseif kind == "BossCancel" then
+		if data.id ~= nil then
+			activeCasts[data.id] = nil
+		end
+	elseif kind == "BossHit" then
+		if data.id ~= nil then
+			local existing = activeCasts[data.id]
+			if existing then
+				local hasWall = false
+				for _, s in ipairs(existing.shapes) do
+					if s.kind == "wall" then
+						hasWall = true
+						break
+					end
+				end
+				if not hasWall then
+					activeCasts[data.id] = nil
+				end
+			end
+		end
+
+		if data.shape == "puddles" and type(data.shapes) == "table" then
+			local dur = tonumber(data.duration) or 5.0
+			for _, s in ipairs(data.shapes) do
+				if s.center and s.radius then
+					table.insert(activePuddles, {
+						model = data.model,
+						center = s.center,
+						radius = s.radius,
+						expiresAt = now + dur,
+					})
+				end
+			end
+		end
+	elseif kind == "BossPhase" then
+		if data.kind == "shrink" and data.center and data.from and data.to and data.over then
+			activeLava[data.model or "global"] = {
+				model = data.model,
+				center = data.center,
+				from = data.from,
+				to = data.to,
+				over = math.max(0.1, data.over),
+				startedAt = now,
+			}
+		end
+	elseif kind == "BossClear" then
+		local targetModel = data.model
+		for id, cast in pairs(activeCasts) do
+			if not targetModel or cast.model == targetModel then
+				activeCasts[id] = nil
+			end
+		end
+		for i = #activePuddles, 1, -1 do
+			if not targetModel or activePuddles[i].model == targetModel then
+				table.remove(activePuddles, i)
+			end
+		end
+		if targetModel then
+			activeLava[targetModel] = nil
+		else
+			table.clear(activeLava)
+		end
+	end
+end
+
+connect(EffectRemote.OnClientEvent, onEffect)
+
+--------------------------------------------------------------------------------
+-- Priority Evaluation: Yellow > White > Light-Red (Potion Seal) > Red
+--------------------------------------------------------------------------------
+local MODE_PRIORITY = {
+	dodge_red = 1,
+	dodge_seal = 2,
+	stand_white = 3,
+	stand_yellow = 4,
+}
+
+local function pruneExpired(now)
+	for id, cast in pairs(activeCasts) do
+		if now > cast.endsAt or (cast.model and cast.model.Parent == nil) then
+			activeCasts[id] = nil
+		end
+	end
+	for i = #activePuddles, 1, -1 do
+		local p = activePuddles[i]
+		if now > p.expiresAt or (p.model and p.model.Parent == nil) then
+			table.remove(activePuddles, i)
+		end
+	end
+	for key, lv in pairs(activeLava) do
+		if lv.model and lv.model.Parent == nil then
+			activeLava[key] = nil
+		end
+	end
+end
+
+local function pickTargetTower(towers, playerPos)
+	local bestTower, bestScore = nil, math.huge
+	for _, tw in ipairs(towers) do
+		local r = tw.radius or 6
+		local others = countOtherPlayersInCircle(tw.center, r + 0.5)
+		local dist = flatDist(playerPos, tw.center)
+		local score = others * 500 + dist - (dist <= r and 12 or 0)
+		if score < bestScore then
+			bestScore = score
+			bestTower = tw
+		end
+	end
+	return bestTower
+end
+
+local function evaluatePoint(pos, now, playerPos)
+	local danger = 0
+	local minTimeLeft = 999
+	local threatName = nil
+	local mode = "dodge_red"
+	local highestPrio = 0
+
+	local function recordThreat(newMode, label, tLeft)
+		local p = MODE_PRIORITY[newMode] or 1
+		if p > highestPrio then
+			highestPrio = p
+			mode = newMode
+			threatName = label
+		elseif not threatName then
+			threatName = label
+		end
+		minTimeLeft = math.min(minTimeLeft, tLeft)
+	end
+
+	-- [TIER 4: RED] Shrinking lava rings
+	for _, lv in pairs(activeLava) do
+		local t = math.clamp((now - lv.startedAt) / lv.over, 0, 1)
+		local curRadius = lv.from + (lv.to - lv.from) * t
+		local safeRadius = math.max(2, curRadius - CONFIG.lavaMargin)
+		local d = flatDist(pos, lv.center)
+		if d > safeRadius then
+			danger += 120 + (d - safeRadius) * 4
+			recordThreat("dodge_red", "Lava Shrink", 0.5)
+		end
+	end
+
+	-- [TIER 4: RED] Persistent puddles
+	for _, p in ipairs(activePuddles) do
+		local r = p.radius + CONFIG.hazardMargin * 0.85
+		local d = flatDist(pos, p.center)
+		if d < r then
+			danger += 65 + (r - d) * 3
+			recordThreat("dodge_red", "Puddle", 0.4)
+		end
+	end
+
+	for _, cast in pairs(activeCasts) do
+		local timeLeft = math.max(0.05, (cast.startedAt + cast.windup) - now)
+		local urgencyMult = 1 + math.clamp(1.5 / timeLeft, 0, 3)
+
+		local safeCircles, safeLanes, towers, stackCircles, unlitBanners = {}, {}, {}, {}, {}
+		for idx, s in ipairs(cast.shapes) do
+			if s.kind == "safe" then
+				table.insert(safeCircles, s)
+			elseif s.kind == "lane" then
+				table.insert(safeLanes, s)
+			elseif s.kind == "tower" then
+				table.insert(towers, s)
+			elseif s.kind == "banner" then
+				if not cast.litBanners[idx] then
+					table.insert(unlitBanners, s)
+				end
+			elseif cast.shape == "stack" and s.center and s.radius then
+				table.insert(stackCircles, s)
+			end
+		end
+
+		-- [TIER 1: YELLOW] Towers
+		if #towers > 0 then
+			local tw = pickTargetTower(towers, playerPos)
+			if tw then
+				local r = tw.radius or 6
+				local effectiveR = math.max(1.0, r - math.min(CONFIG.safeInset, r * 0.4))
+				local d = flatDist(pos, tw.center)
+				if d > effectiveR then
+					danger += (120000 + (d - effectiveR) * 800) * urgencyMult
+					recordThreat("stand_yellow", cast.name .. " (Tower)", timeLeft)
+				end
+			end
+		end
+
+		-- [TIER 1: YELLOW] Stack circles
+		if #stackCircles > 0 then
+			local insideAny, bestExcess = false, math.huge
+			for _, st in ipairs(stackCircles) do
+				local c = getFollowCenter(st)
+				local r = st.radius or 7
+				local effectiveR = math.max(1.0, r - math.min(CONFIG.safeInset, r * 0.4))
+				local d = flatDist(pos, c)
+				if d <= effectiveR then
+					insideAny = true
+					break
+				end
+				bestExcess = math.min(bestExcess, d - effectiveR)
+			end
+			if not insideAny then
+				danger += (110000 + bestExcess * 800) * urgencyMult
+				recordThreat("stand_yellow", cast.name .. " (Stack)", timeLeft)
+			end
+		end
+
+		-- [TIER 1: YELLOW] Unlit Banners
+		if #unlitBanners > 0 then
+			local nearestB, nearestD = nil, math.huge
+			for _, b in ipairs(unlitBanners) do
+				local bd = flatDist(playerPos, b.center)
+				if bd < nearestD then
+					nearestD = bd
+					nearestB = b
+				end
+			end
+			if nearestB then
+				local effectiveR = math.max(1.0, (nearestB.radius or 6) - 1.5)
+				local d = flatDist(pos, nearestB.center)
+				if d > effectiveR then
+					danger += (95000 + (d - effectiveR) * 600) * urgencyMult
+					recordThreat("stand_yellow", cast.name .. " (Banner)", timeLeft)
+				end
+			end
+		end
+
+		-- [TIER 2: WHITE] Safe circles
+		if #safeCircles > 0 then
+			local insideAny, bestExcess = false, math.huge
+			for _, sc in ipairs(safeCircles) do
+				local r = sc.radius or 6
+				local effectiveR = math.max(1.0, r - math.min(CONFIG.safeInset, r * 0.4))
+				local d = flatDist(pos, sc.center)
+				if d <= effectiveR then
+					insideAny = true
+					break
+				end
+				bestExcess = math.min(bestExcess, d - effectiveR)
+			end
+			if not insideAny then
+				danger += (15000 + bestExcess * 200) * urgencyMult
+				recordThreat("stand_white", cast.name, timeLeft)
+			end
+		end
+
+		-- [TIER 2: WHITE] Safe lanes
+		if #safeLanes > 0 then
+			local insideAny, bestExcess = false, math.huge
+			for _, ln in ipairs(safeLanes) do
+				local dir = flatUnit(ln.dir)
+				local perp = Vector3.new(-dir.Z, 0, dir.X)
+				local rel = flat(pos - ln.center)
+				local along = rel:Dot(dir)
+				local side = math.abs(rel:Dot(perp))
+				local halfW = math.max(1.0, (ln.width or 6) / 2 - CONFIG.safeInset)
+				local len = ln.length or 40
+				local alongErr = (along < 1 and (1 - along)) or (along > len - 1 and (along - (len - 1))) or 0
+				local sideErr = math.max(0, side - halfW)
+				if alongErr == 0 and sideErr == 0 then
+					insideAny = true
+					break
+				end
+				bestExcess = math.min(bestExcess, math.sqrt(alongErr * alongErr + sideErr * sideErr))
+			end
+			if not insideAny then
+				danger += (14000 + bestExcess * 200) * urgencyMult
+				recordThreat("stand_white", cast.name, timeLeft)
+			end
+		end
+
+		-- [TIER 3: LIGHT RED (SEAL) & TIER 4: NORMAL RED] Hazard shapes
+		for _, s in ipairs(cast.shapes) do
+			local kind = s.kind
+			if kind == "safe" or kind == "lane" or kind == "banner" or kind == "tower" then
+				-- handled above
+			elseif kind == "line" then
+				local dir = flatUnit(s.dir)
+				local perp = Vector3.new(-dir.Z, 0, dir.X)
+				local rel = flat(pos - s.center)
+				local along = rel:Dot(dir)
+				local side = math.abs(rel:Dot(perp))
+				local halfW = (s.width or 4) / 2 + CONFIG.hazardMargin
+				if along >= -2.0 and along <= (s.length or 40) + 2.0 and side < halfW then
+					danger += (95 + (halfW - side) * 4) * urgencyMult
+					recordThreat("dodge_red", cast.name, timeLeft)
+				end
+			elseif kind == "ring" then
+				local c = getFollowCenter(s)
+				local d = flatDist(pos, c)
+				local innerSafe = math.max(0, (s.inner or 0) - CONFIG.safeInset)
+				local outerDanger = (s.radius or 10) + CONFIG.hazardMargin
+				if d > innerSafe and d < outerDanger then
+					local distToEdge = math.min(
+						outerDanger - d,
+						(s.inner and s.inner > 2.5) and (d - innerSafe) or (outerDanger - d)
+					)
+					danger += (95 + distToEdge * 4) * urgencyMult
+					recordThreat("dodge_red", cast.name, timeLeft)
+				end
+			elseif kind == "wall" then
+				local wallStart = cast.startedAt + cast.windup + (s.delay or 0)
+				local travel = math.max(0.1, s.travel or 3)
+				local elapsedMove = now - wallStart
+				if elapsedMove <= travel then
+					local dir = flatUnit(s.dir)
+					local perp = flatUnit(s.perp or Vector3.new(-dir.Z, 0, dir.X))
+					local rel = flat(pos - s.center)
+					local dAlong = rel:Dot(dir)
+					local dPerp = rel:Dot(perp)
+					local curWallD = s.from + (s.to - s.from) * math.clamp(elapsedMove / travel, 0, 1)
+					local wallSpeed = (s.to - s.from) / travel
+					local passed = (wallSpeed > 0 and curWallD > dAlong + (s.thick or 3))
+						or (wallSpeed < 0 and curWallD < dAlong - (s.thick or 3))
+
+					if not passed and math.abs(dPerp) <= (s.half or 40) + 2 then
+						local arrivalT = wallStart
+						if math.abs(wallSpeed) > 1e-3 then
+							arrivalT = wallStart + math.clamp((dAlong - s.from) / wallSpeed, 0, travel)
+						end
+						local elapsedSinceWindup = math.max(0, arrivalT - (cast.startedAt + cast.windup))
+						local wallTimeLeft = math.max(0.05, arrivalT - now)
+
+						local inGate, bestGateErr = false, math.huge
+						for _, g in ipairs(s.gates or {}) do
+							local gAt = wallGateCenter(g, elapsedSinceWindup)
+							local err = math.abs(dPerp - gAt) - math.max(1.0, (g.width or 8) / 2 - 1.8)
+							if err <= 0 then
+								inGate = true
+								break
+							end
+							bestGateErr = math.min(bestGateErr, err)
+						end
+
+						if not inGate then
+							local wallUrg = 1 + math.clamp(2.0 / wallTimeLeft, 0, 4)
+							danger += (115 + bestGateErr * 5) * wallUrg
+							recordThreat("dodge_red", cast.name .. " (Wall)", wallTimeLeft)
+						end
+					end
+				end
+			elseif kind == "arena" then
+				if #safeCircles == 0 and #safeLanes == 0 then
+					local r = (s.radius or 20) + CONFIG.hazardMargin
+					local d = flatDist(pos, s.center)
+					if d < r then
+						danger += (90 + (r - d) * 3) * urgencyMult
+						recordThreat("dodge_red", cast.name, timeLeft)
+					end
+				end
+			else
+				local isOwnUnlockedFollow = (s.follow == LocalPlayer.UserId) and (not s._locked)
+				if not isOwnUnlockedFollow and cast.shape ~= "stack" then
+					local c = getFollowCenter(s)
+					local isSeal = isPotionSealCast(cast, s)
+					local r = (s.radius or 8) + (isSeal and (CONFIG.hazardMargin + 0.8) or CONFIG.hazardMargin)
+					local d = flatDist(pos, c)
+					if d < r then
+						if isSeal then
+							danger += (1500 + (r - d) * 45) * urgencyMult
+							recordThreat("dodge_seal", cast.name .. " (Seal)", timeLeft)
+						else
+							danger += (95 + (r - d) * 4) * urgencyMult
+							recordThreat("dodge_red", cast.name, timeLeft)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return danger, minTimeLeft, threatName, mode
+end
+
+--------------------------------------------------------------------------------
+-- Safe-Spot Solver
+--------------------------------------------------------------------------------
+local function getPreferredAnchor(playerPos)
+	if okTC and TargetController and TargetController.current and TargetController.current.PrimaryPart then
+		return TargetController.current.PrimaryPart.Position
+	end
+	local monsters = Workspace:FindFirstChild("Monsters")
+	if monsters then
+		local bestBoss, bestD = nil, 150
+		for _, m in ipairs(monsters:GetChildren()) do
+			if m:GetAttribute("IsBoss") and m.PrimaryPart and (m:GetAttribute("Health") or 0) > 0 then
+				local d = flatDist(playerPos, m.PrimaryPart.Position)
+				if d < bestD then
+					bestD = d
+					bestBoss = m.PrimaryPart.Position
+				end
+			end
+		end
+		if bestBoss then
+			return bestBoss
+		end
+	end
+	return playerPos
+end
+
+local function findBestSafePoint(playerPos, now)
+	local candidates = {}
+	local function addCandidate(pt, forceAllow)
+		table.insert(candidates, {
+			pos = Vector3.new(pt.X, playerPos.Y, pt.Z),
+			forceAllow = forceAllow == true,
+		})
+	end
+
+	if currentSafeGoal then
+		addCandidate(currentSafeGoal, false)
+	end
+
+	for _, cast in pairs(activeCasts) do
+		for idx, s in ipairs(cast.shapes) do
+			if s.kind == "safe" and s.center then
+				addCandidate(s.center, true)
+				local sr = math.max(1, (s.radius or 6) - CONFIG.safeInset) * 0.55
+				for a = 0, 5 do
+					local ang = (a / 6) * math.pi * 2
+					addCandidate(s.center + Vector3.new(math.cos(ang) * sr, 0, math.sin(ang) * sr), true)
+				end
+			elseif s.kind == "tower" and s.center then
+				addCandidate(s.center, true)
+				local tr = math.max(1, (s.radius or 6) - CONFIG.safeInset) * 0.5
+				for a = 0, 5 do
+					local ang = (a / 6) * math.pi * 2
+					addCandidate(s.center + Vector3.new(math.cos(ang) * tr, 0, math.sin(ang) * tr), true)
+				end
+			elseif s.kind == "banner" and s.center and not cast.litBanners[idx] then
+				addCandidate(s.center, true)
+			elseif cast.shape == "stack" and s.center then
+				local c = getFollowCenter(s)
+				addCandidate(c, true)
+				local str = math.max(1, (s.radius or 7) - CONFIG.safeInset) * 0.5
+				for a = 0, 5 do
+					local ang = (a / 6) * math.pi * 2
+					addCandidate(c + Vector3.new(math.cos(ang) * str, 0, math.sin(ang) * str), true)
+				end
+			elseif s.kind == "lane" and s.center and s.dir then
+				local dir = flatUnit(s.dir)
+				local rel = flat(playerPos - s.center)
+				local along = math.clamp(rel:Dot(dir), 2, math.max(2, (s.length or 40) - 2))
+				addCandidate(s.center + dir * along, true)
+				addCandidate(s.center + dir * ((s.length or 40) * 0.5), true)
+			elseif s.kind == "ring" and s.center then
+				local c = getFollowCenter(s)
+				if (s.inner or 0) > 2.5 then
+					addCandidate(c, false)
+					addCandidate(c + flatUnit(playerPos - c) * math.max(0, s.inner - CONFIG.safeInset - 0.5), false)
+				end
+				addCandidate(c + flatUnit(playerPos - c) * ((s.radius or 10) + CONFIG.hazardMargin + 1.5), false)
+			elseif s.kind == "line" and s.center and s.dir then
+				local dir = flatUnit(s.dir)
+				local perp = Vector3.new(-dir.Z, 0, dir.X)
+				local rel = flat(playerPos - s.center)
+				local along = rel:Dot(dir)
+				local sign = rel:Dot(perp) >= 0 and 1 or -1
+				local exitDist = (s.width or 4) / 2 + CONFIG.hazardMargin + 1.5
+				addCandidate(s.center + dir * along + perp * (sign * exitDist), false)
+				addCandidate(s.center + dir * along - perp * (sign * exitDist), false)
+			elseif s.kind == "wall" and s.center and s.dir and s.gates then
+				local dir = flatUnit(s.dir)
+				local perp = flatUnit(s.perp or Vector3.new(-dir.Z, 0, dir.X))
+				local dAlong = flat(playerPos - s.center):Dot(dir)
+				local wallStart = cast.startedAt + cast.windup + (s.delay or 0)
+				local travel = math.max(0.1, s.travel or 3)
+				local wallSpeed = (s.to - s.from) / travel
+				local arrivalT = wallStart
+				if math.abs(wallSpeed) > 1e-3 then
+					arrivalT = wallStart + math.clamp((dAlong - s.from) / wallSpeed, 0, travel)
+				end
+				local elapsedSinceWindup = math.max(0, arrivalT - (cast.startedAt + cast.windup))
+				for _, g in ipairs(s.gates) do
+					addCandidate(s.center + dir * dAlong + perp * wallGateCenter(g, elapsedSinceWindup), true)
+				end
+			elseif s.center and s.radius then
+				local c = getFollowCenter(s)
+				addCandidate(c + flatUnit(playerPos - c) * (s.radius + CONFIG.hazardMargin + 1.5), false)
+			end
+		end
+	end
+
+	for _, lv in pairs(activeLava) do
+		local t = math.clamp((now - lv.startedAt) / lv.over, 0, 1)
+		local safeR = math.max(2, (lv.from + (lv.to - lv.from) * t) - CONFIG.lavaMargin - 2)
+		addCandidate(lv.center + flatUnit(playerPos - lv.center) * safeR, false)
+		addCandidate(lv.center, true)
+	end
+
+	for _, r in ipairs({ 5, 10, 15, 22, 30, 42 }) do
+		for i = 0, 19 do
+			local a = (i / 20) * math.pi * 2
+			addCandidate(Vector3.new(playerPos.X + math.cos(a) * r, playerPos.Y, playerPos.Z + math.sin(a) * r), false)
+		end
+	end
+
+	local anchor = getPreferredAnchor(playerPos)
+	local bestPt, bestScore = nil, math.huge
+	for _, cand in ipairs(candidates) do
+		local pt = cand.pos
+		if cand.forceAllow or isWalkablePoint(pt, playerPos) then
+			local danger = evaluatePoint(pt, now, playerPos)
+			local travelDist = flatDist(playerPos, pt)
+			local anchorDist = flatDist(anchor, pt)
+			local blockedPenalty = (not cand.forceAllow and isPathBlocked(playerPos, pt)) and 28 or 0
+			local stickBonus = (currentSafeGoal and flatDist(pt, currentSafeGoal) < 2.2) and -3.0 or 0
+			local score = danger * 1000 + travelDist * 2.2 + anchorDist * 0.2 + blockedPenalty + stickBonus
+			if score < bestScore then
+				bestScore = score
+				bestPt = pt
+			end
+		end
+	end
+	return bestPt
+end
+
+--------------------------------------------------------------------------------
+-- Main Heartbeat Loop
+--------------------------------------------------------------------------------
+local function hasAnyActiveHazards()
+	return next(activeCasts) ~= nil or #activePuddles > 0 or next(activeLava) ~= nil
+end
+
+local function hasMandatoryStandIn()
+	for _, cast in pairs(activeCasts) do
+		if cast.shape == "stack" then
+			return true
+		end
+		for idx, s in ipairs(cast.shapes) do
+			if s.kind == "safe" or s.kind == "lane" or s.kind == "tower" then
+				return true
+			end
+			if s.kind == "banner" and not cast.litBanners[idx] then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function hasOwnPendingMark()
+	for _, cast in pairs(activeCasts) do
+		if cast.shape == "mark" then
+			for _, s in ipairs(cast.shapes) do
+				if s.follow == LocalPlayer.UserId and not s._locked then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+connect(RunService.Heartbeat, function()
+	if not isAlive then
+		return
+	end
+
+	local now = os.clock()
+	pruneExpired(now)
+
+	local char, hum, root = getCharacter()
+	if not char or not CONFIG.enabled then
+		statusText = CONFIG.enabled and "NO CHAR" or "OFF"
+		statusMode = "ready"
+		currentSafeGoal = nil
+		wasDodging = false
+		restoreSprintIfNeeded()
+		restoreMountIfNeeded()
+		return
+	end
+
+	local playerPos = root.Position
+	local curDanger, timeLeft, threatName, mode = evaluatePoint(playerPos, now, playerPos)
+
+	local pendingMark = hasOwnPendingMark()
+	if pendingMark then
+		ensureMountOn(now)
+		ensureSprintOn()
+	end
+
+	if curDanger > 0 then
+		ensureMountOn(now)
+		ensureSprintOn()
+
+		local isStandIn = (mode == "stand_yellow" or mode == "stand_white")
+		local isUrgentSeal = (mode == "dodge_seal")
+		local refreshInterval = (isStandIn or isUrgentSeal) and 0.06 or 0.12
+
+		local needRecompute = (currentSafeGoal == nil)
+			or (now - lastGoalTime > refreshInterval)
+			or (evaluatePoint(currentSafeGoal, now, playerPos) > 0)
+
+		if needRecompute then
+			currentSafeGoal = findBestSafePoint(playerPos, now)
+			lastGoalTime = now
+		end
+
+		if currentSafeGoal then
+			if okPW and PathWalker and PathWalker.stop then
+				PathWalker.stop()
+			end
+			hum:MoveTo(currentSafeGoal)
+			wasDodging = true
+
+			local distToGoal = flatDist(playerPos, currentSafeGoal)
+			local escapeDir = flatUnit(currentSafeGoal - playerPos)
+
+			local ridingNow = isCurrentlyRiding()
+			local waitingForMount = CONFIG.useAutoMount and hasEquippedMount() and (now - lastMountAttempt) < 0.35
+			local minDashDist = (isStandIn or isUrgentSeal) and CONFIG.dashMinDistStandIn or CONFIG.dashMinDistRed
+			local shouldDash = (not ridingNow)
+				and (not waitingForMount)
+				and (isStandIn or isUrgentSeal or (timeLeft <= CONFIG.dashMaxTimeLeft) or (distToGoal >= 12))
+
+			if CONFIG.useDash
+				and shouldDash
+				and okMC and MoveController and MoveController.dodge
+				and (now - lastDashTime) >= CONFIG.dashCooldown
+				and (distToGoal >= minDashDist)
+			then
+				local moveDir = flat(hum.MoveDirection)
+				if moveDir.Magnitude > 0.2 and moveDir.Unit:Dot(escapeDir) > 0.65 then
+					lastDashTime = now
+					pcall(MoveController.dodge)
+				end
+			end
+
+			statusText = tostring(threatName or "Mechanic")
+			statusMode = mode
+		else
+			statusText = "NO SAFE SPOT"
+			statusMode = "dodge_red"
+		end
+	else
+		local mustHold = hasMandatoryStandIn() or (wasDodging and hasAnyActiveHazards())
+		if mustHold then
+			local isAutoOn = (okTC and TargetController and TargetController.auto == true)
+			if isAutoOn or hasMandatoryStandIn() then
+				if okPW and PathWalker and PathWalker.stop then
+					PathWalker.stop()
+				end
+				hum:MoveTo(playerPos)
+				statusText = "HOLDING"
+				statusMode = "holding"
+			else
+				wasDodging = false
+				currentSafeGoal = nil
+				if not pendingMark then
+					restoreSprintIfNeeded()
+					restoreMountIfNeeded()
+				end
+				statusText = "SAFE"
+				statusMode = "ready"
+			end
+		else
+			if wasDodging then
+				wasDodging = false
+				currentSafeGoal = nil
+			end
+			if not pendingMark then
+				restoreSprintIfNeeded()
+				restoreMountIfNeeded()
+			end
+			statusText = pendingMark and "MARKED" or "READY"
+			statusMode = pendingMark and "dodge_seal" or "ready"
+		end
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Public API (wire straight into your own UI)
+--------------------------------------------------------------------------------
+local function destroy()
+	if not isAlive then
+		return
+	end
+	isAlive = false
+	restoreSprintIfNeeded()
+	restoreMountIfNeeded()
+	for _, c in ipairs(conns) do
+		pcall(function()
+			c:Disconnect()
+		end)
+	end
+	table.clear(conns)
+	table.clear(activeCasts)
+	table.clear(activePuddles)
+	table.clear(activeLava)
+	currentSafeGoal = nil
+	wasDodging = false
+end
+
+_env.__BossDodgeCleanup = destroy
+
+local BossDodge = {
+	Config = CONFIG,
+	SetEnabled = function(state)
+		CONFIG.enabled = state == true
+		if not CONFIG.enabled then
+			currentSafeGoal = nil
+			wasDodging = false
+			restoreSprintIfNeeded()
+			restoreMountIfNeeded()
+		end
+	end,
+	IsEnabled = function()
+		return CONFIG.enabled
+	end,
+	SetAutoMount = function(state)
+		CONFIG.useAutoMount = state == true
+		if not CONFIG.useAutoMount then
+			restoreMountIfNeeded()
+		end
+	end,
+	SetUseDash = function(state)
+		CONFIG.useDash = state == true
+	end,
+	SetAutoSprint = function(state)
+		CONFIG.useAutoSprint = state == true
+		if not CONFIG.useAutoSprint then
+			restoreSprintIfNeeded()
+		end
+	end,
+	GetStatus = function()
+		return statusMode, statusText
+	end,
+	Destroy = destroy,
+}
+
+_env.BossDodge = BossDodge
+return BossDodge
+end)()
 
 -- ========================================================
 -- Redesigned Modern Hub UI (Dark Slate + Cyan/Emerald)
@@ -1252,6 +2566,9 @@ local function updateActiveBadge()
     if config.AutoChest then count += 1 end
     if config.AutoReplay then count += 1 end
     if config.AutoRejoin then count += 1 end
+    if config.BossDodg then count += 1 end
+    if config.AutoRespawn then count += 1 end
+    if config.AutoNextEndless then count += 1 end
     if config.AutoDungeon then count += 1 end
 
     activeBadge.Text = count .. " ON"
@@ -1404,6 +2721,29 @@ end)
 local rejoinSwitch = createSwitch(farmPage, "AutoRejoinSwitch", "Auto Rejoin", "เข้าเซิร์ฟเวอร์ใหม่อัตโนมัติเมื่อเน็ตหลุด/ถูกเตะ", 5, function(state)
     config.AutoRejoin = state
     saveSettings()
+end)
+
+local bossDodgSwitch = createSwitch(farmPage, "BossDodgSwitch", "BossDodg", "หลบสกิลบอสอัตโนมัติ (Tower / Safe / Seal / AoE)", 6, function(state)
+    config.BossDodg = state
+    saveSettings()
+    BossDodge.SetEnabled(state)
+end)
+
+local respawnSwitch = createSwitch(farmPage, "AutoRespawnSwitch", "Auto Respawn", "กดปุ่ม RESPAWN อัตโนมัติเมื่อล้ม (Knocked Out)", 7, function(state)
+    config.AutoRespawn = state
+    saveSettings()
+    if state then
+        triggerRespawnButton()
+    end
+end)
+
+local autoNextEndlessSwitch = createSwitch(farmPage, "AutoNextEndlessSwitch", "autonext endless", "เดินเข้าวาป Endless Tower อัตโนมัติทุกๆ 10 ชั้น", 8, function(state)
+    config.AutoNextEndless = state
+    saveSettings()
+    if not state then
+        endlessWasWalking = false
+        releaseEndlessMount()
+    end
 end)
 
 -- ========================================================
@@ -2677,6 +4017,10 @@ sprintSwitch.SetState(config.AutoSprint, false)
 chestSwitch.SetState(config.AutoChest, false)
 replaySwitch.SetState(config.AutoReplay, false)
 rejoinSwitch.SetState(config.AutoRejoin, false)
+bossDodgSwitch.SetState(config.BossDodg, false)
+BossDodge.SetEnabled(config.BossDodg)
+respawnSwitch.SetState(config.AutoRespawn, false)
+autoNextEndlessSwitch.SetState(config.AutoNextEndless, false)
 autoDungeonSwitch.SetState(config.AutoDungeon, false)
 cryptSwitch.SetState(config.DungeonCrypt ~= false, false)
 goldSwitch.SetState(config.DungeonGold ~= false, false)
@@ -2830,6 +4174,32 @@ task.spawn(function()
         task.wait(1)
     end
 end)
+
+-- 3b. Auto Respawn (Knocked Out)
+task.spawn(function()
+    while true do
+        if config.AutoRespawn then
+            triggerRespawnButton()
+        end
+        task.wait(0.6)
+    end
+end)
+
+-- 3c. Auto Next Endless (Heartbeat so MoveTo beats Auto-Hunt cleanly, auto-cleans on hub reload)
+do
+    local RunService = game:GetService("RunService")
+    local endlessConn
+    endlessConn = RunService.Heartbeat:Connect(function()
+        if not screenGui or not screenGui.Parent then
+            if endlessConn then
+                endlessConn:Disconnect()
+            end
+            releaseEndlessMount()
+            return
+        end
+        pcall(stepAutoNextEndless)
+    end)
+end
 
 -- 4. Auto Enter Dungeon
 task.spawn(function()
